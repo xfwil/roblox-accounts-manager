@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { importCookies, importUserPassCookie, exportAccounts } from '../api/importExport';
+import { importCookies, importUserPassCookie, importJson, exportAccounts } from '../api/importExport';
 import { importLegacyAccounts } from '../api/importLegacy';
 import type { ImportResult, LegacyImportResult } from '../types/index';
 import './ImportExportDialog.css';
@@ -20,7 +20,9 @@ export function ImportExportDialog({ isOpen, onClose, onImportComplete }: Import
   // Import State
   const [importText, setImportText] = useState('');
   const [importGroup, setImportGroup] = useState('');
-  const [importFormat, setImportFormat] = useState<'cookies' | 'userpass'>('cookies');
+  const [importFormat, setImportFormat] = useState<'cookies' | 'userpass' | 'json'>('cookies');
+  const importFileRef = useRef<HTMLInputElement>(null);
+  const [importValidateOnline, setImportValidateOnline] = useState(true);
   const [importResults, setImportResults] = useState<ImportResult[] | null>(null);
 
   // Export State
@@ -86,15 +88,20 @@ export function ImportExportDialog({ isOpen, onClose, onImportComplete }: Import
     setProgressTotal(0);
 
     try {
-      // Split by newlines and clean empty lines
-      const entries = importText.split('\n').map(l => l.trim()).filter(l => l.length > 0);
-      setProgressTotal(entries.length);
-      
       let results: ImportResult[];
-      if (importFormat === 'cookies') {
-        results = await importCookies(entries, importGroup || undefined);
+      if (importFormat === 'json') {
+        // Total arrives with the first progress event
+        results = await importJson(importText, importGroup || undefined, importValidateOnline);
       } else {
-        results = await importUserPassCookie(entries, importGroup || undefined);
+        // Split by newlines and clean empty lines
+        const entries = importText.split('\n').map(l => l.trim()).filter(l => l.length > 0);
+        setProgressTotal(entries.length);
+
+        if (importFormat === 'cookies') {
+          results = await importCookies(entries, importGroup || undefined);
+        } else {
+          results = await importUserPassCookie(entries, importGroup || undefined);
+        }
       }
       
       setImportResults(results);
@@ -130,6 +137,20 @@ export function ImportExportDialog({ isOpen, onClose, onImportComplete }: Import
     navigator.clipboard.writeText(exportText);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleImportFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError(null);
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const content = ev.target?.result;
+      if (typeof content === 'string') setImportText(content);
+    };
+    reader.onerror = () => setError('Failed to read file');
+    reader.readAsText(file);
   };
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -232,11 +253,20 @@ export function ImportExportDialog({ isOpen, onClose, onImportComplete }: Import
                         />
                         User:Pass:Cookie
                       </label>
+                      <label className="radio-label">
+                        <input
+                          type="radio"
+                          name="importFormat"
+                          checked={importFormat === 'json'}
+                          onChange={() => setImportFormat('json')}
+                        />
+                        JSON (RAM export)
+                      </label>
                     </div>
                   </div>
 
                   <div className="form-group">
-                    <label>Group <span className="optional">(optional)</span></label>
+                    <label>Group <span className="optional">{importFormat === 'json' ? '(optional, overrides groups in the file)' : '(optional)'}</span></label>
                     <input
                       type="text"
                       className="input-field"
@@ -246,11 +276,45 @@ export function ImportExportDialog({ isOpen, onClose, onImportComplete }: Import
                     />
                   </div>
 
+                  {importFormat === 'json' && (
+                    <div className="form-group">
+                      <label className="checkbox-label">
+                        <input
+                          type="checkbox"
+                          checked={importValidateOnline}
+                          onChange={(e) => setImportValidateOnline(e.target.checked)}
+                        />
+                        Validate cookies online
+                      </label>
+                      {!importValidateOnline && (
+                        <div className="checkbox-warning">
+                          Cookies will not be verified. Invalid or expired cookies will still be imported, and avatar/Robux fill in on the next refresh.
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div className="form-group flex-1">
-                    <label>Data (One per line)</label>
+                    {importFormat === 'json' ? (
+                      <div className="export-header">
+                        <label>Data (paste the JSON export or load the file)</label>
+                        <input
+                          ref={importFileRef}
+                          type="file"
+                          accept=".json,.txt"
+                          onChange={handleImportFileSelect}
+                          className="file-input-hidden"
+                        />
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => importFileRef.current?.click()}>
+                          Load file...
+                        </button>
+                      </div>
+                    ) : (
+                      <label>Data (One per line)</label>
+                    )}
                     <textarea
                       className="input-field ie-textarea"
-                      placeholder={importFormat === 'cookies' ? "ROBLOSECURITY=..." : "username:password:ROBLOSECURITY=..."}
+                      placeholder={importFormat === 'json' ? '[{ "username": "...", "cookie": "...", "group": "...", "alias": null }]' : importFormat === 'cookies' ? "ROBLOSECURITY=..." : "username:password:ROBLOSECURITY=..."}
                       value={importText}
                       onChange={e => setImportText(e.target.value)}
                     />

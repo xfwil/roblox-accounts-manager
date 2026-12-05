@@ -215,6 +215,124 @@ pub async fn import_user_pass_cookie(
     Ok(results)
 }
 
+/// Import accounts from a JSON export produced by `export_accounts("json")`.
+/// Each entry's group and alias are restored; `group` overrides the entry's group
+/// when given. Accounts that already exist (same Roblox user) are updated in place
+/// instead of duplicated. With `validate_online` off, cookies are stored as-is
+/// under the file's username without contacting Roblox.
+#[tauri::command]
+pub async fn import_json(
+    app: AppHandle,
+    json_content: String,
+    group: Option<String>,
+    validate_online: bool,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<ImportResult>> {
+    let entries: Vec<ExportedAccount> = serde_json::from_str(json_content.trim_start_matches('\u{feff}'))
+        .map_err(|e| AppError::Other(format!(
+            "Not a valid RAM JSON export: {}. Expected a list of {{username, cookie, group, alias}}.",
+            e
+        )))?;
+
+    let group_override = group.map(|g| g.trim().to_string()).filter(|g| !g.is_empty());
+    let total = entries.len();
+    let mut results = Vec::with_capacity(total);
+
+    for (index, entry) in entries.iter().enumerate() {
+        let cookie = entry.cookie.trim().trim_start_matches(".ROBLOSECURITY=");
+
+        let result = if cookie.is_empty() {
+            ImportResult {
+                index,
+                success: false,
+                username: Some(entry.username.clone()),
+                error: Some("No cookie in this entry".into()),
+            }
+        } else {
+            let resolved = if validate_online {
+                match state.roblox.get_authenticated_user(cookie).await {
+                    Ok(user) => {
+                        let mut account = Account::new(user.name.clone());
+                        account.user_id = Some(user.id);
+                        account.display_name = Some(user.display_name);
+
+                        let (robux, premium, avatar_url) = tokio::join!(
+                            state.roblox.get_robux(user.id, cookie),
+                            state.roblox.is_premium(user.id, cookie),
+                            state.roblox.get_avatar_url(user.id),
+                        );
+                        account.robux = robux.ok();
+                        account.is_premium = premium.ok();
+                        account.avatar_url = avatar_url.ok().flatten();
+                        Ok(account)
+                    }
+                    Err(e) => Err(e),
+                }
+            } else if entry.username.trim().is_empty() {
+                Err(AppError::Other("No username in this entry (needed when not validating online)".into()))
+            } else {
+                // Trust the file: no network calls, details fill in on the next refresh
+                Ok(Account::new(entry.username.trim().to_string()))
+            };
+
+            match resolved {
+                Ok(account) => {
+                    let username = account.username.clone();
+                    let target_group = group_override.clone().or_else(|| {
+                        entry.group.as_ref().map(|g| g.trim().to_string()).filter(|g| !g.is_empty())
+                    });
+                    let alias = entry.alias.as_ref().map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
+
+                    let mut store = state.store.lock().map_err(|e| {
+                        AppError::Other(format!("Lock poisoned: {}", e))
+                    })?;
+                    let saved = store.upsert_account(account, cookie).and_then(|id| {
+                        if let Some(g) = target_group {
+                            store.set_account_groups(&id, vec![g])?;
+                        }
+                        if alias.is_some() {
+                            let mut acc = store.get_account(&id)?.clone();
+                            acc.alias = alias;
+                            store.update_account(acc)?;
+                        }
+                        Ok(())
+                    });
+                    match saved {
+                        Ok(()) => ImportResult {
+                            index,
+                            success: true,
+                            username: Some(username),
+                            error: None,
+                        },
+                        Err(e) => ImportResult {
+                            index,
+                            success: false,
+                            username: Some(username),
+                            error: Some(e.to_string()),
+                        },
+                    }
+                }
+                Err(e) => ImportResult {
+                    index,
+                    success: false,
+                    username: Some(entry.username.clone()),
+                    error: Some(format!("{}: {}", entry.username, e)),
+                },
+            }
+        };
+
+        let _ = app.emit("import-progress", ImportProgress {
+            current: results.len() + 1,
+            total,
+            result: result.clone(),
+        });
+
+        results.push(result);
+    }
+
+    Ok(results)
+}
+
 /// Export all accounts with their cookies
 #[tauri::command]
 pub async fn export_accounts(

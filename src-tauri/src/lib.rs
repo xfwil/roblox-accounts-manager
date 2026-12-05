@@ -202,6 +202,7 @@ pub fn run() {
             // Import/Export
             commands::import_cookies,
             commands::import_user_pass_cookie,
+            commands::import_json,
             commands::export_accounts,
             commands::get_account_cookie,
             commands::update_account_cookie,

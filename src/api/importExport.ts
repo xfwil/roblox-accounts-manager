@@ -15,6 +15,14 @@ export async function importUserPassCookie(
   return invoke<ImportResult[]>('import_user_pass_cookie', { entries, group });
 }
 
+export async function importJson(
+  jsonContent: string,
+  group: string | undefined,
+  validateOnline: boolean,
+): Promise<ImportResult[]> {
+  return invoke<ImportResult[]>('import_json', { jsonContent, group, validateOnline });
+}
+
 export async function exportAccounts(
   format: 'cookies' | 'user:cookie' | 'json',
 ): Promise<string> {
