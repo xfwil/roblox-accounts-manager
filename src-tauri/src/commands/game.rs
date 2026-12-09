@@ -93,6 +93,9 @@ pub async fn join_game(
     }
 
     let pid = RobloxClient::launch_roblox(&auth_ticket, &options, browser_tracker_id)?;
+    // Lets the live monitor tell which Roblox window belongs to this account.
+    #[cfg(windows)]
+    crate::monitor::record_launch(&account_id, browser_tracker_id, pid);
     Ok(pid)
 }
 

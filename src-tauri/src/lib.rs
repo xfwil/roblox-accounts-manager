@@ -4,6 +4,8 @@ mod commands;
 mod crypto;
 mod error;
 mod models;
+#[cfg(windows)]
+mod monitor;
 mod nexus;
 mod roblox;
 mod state;
@@ -120,6 +122,10 @@ pub fn run() {
                 commands::AppSettings::default()
             };
 
+            // Live monitor: load the account <-> Roblox client registry
+            #[cfg(windows)]
+            monitor::init(app_data_dir.clone());
+
             // Manage settings path
             app.manage(SettingsPath(settings_path));
 
@@ -232,6 +238,13 @@ pub fn run() {
             commands::get_single_presence,
             // Legacy import
             commands::import_legacy_accounts,
+            // Live monitor wall
+            commands::open_monitor_window,
+            commands::monitor_list,
+            commands::monitor_sync,
+            commands::monitor_focus,
+            commands::monitor_set_pin,
+            commands::monitor_set_fullscreen,
 
         ])
         .run(tauri::generate_context!())

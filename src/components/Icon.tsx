@@ -1,6 +1,7 @@
 const paths = {
   accounts: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M16 3a4 4 0 0 1 0 8M22 21v-2a4 4 0 0 0-3-3.87M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
   grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  monitor: 'M3 4h18v12H3zM8 20h8M12 16v4',
   server: 'M4 3h16v7H4zM4 14h16v7H4zM7 6h.01M7 17h.01M11 6h6M11 17h6',
   folder: 'M3 7V4h6l2 3h10v13H3z',
   transfer: 'M7 3v16m-4-4 4 4 4-4M17 21V5m-4 4 4-4 4 4',

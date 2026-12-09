@@ -1,0 +1,153 @@
+/* Live Monitor (design C: roster + wall). Screens are DWM thumbnails Windows
+   draws over .lm-screen, so that element is only the click target. */
+.lm {
+  display: flex;
+  height: 100vh;
+  width: 100vw;
+  background: var(--bg-dark);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+/* ── Roster ── */
+.lm-side {
+  width: 300px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 12px;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border-color);
+  min-height: 0;
+}
+.lm-brand { display: flex; flex-direction: column; padding: 0 6px; }
+.lm-brand strong { font-size: 16px; line-height: 22px; }
+.lm-brand span { font-size: 12px; color: var(--text-muted); }
+
+.lm-search {
+  display: flex; align-items: center; gap: 8px;
+  height: 38px; padding: 0 12px;
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+}
+.lm-search input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text-primary); outline: none; }
+
+.lm-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.lm-chip {
+  height: 30px; padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.lm-chip.on { background: var(--accent-primary); border-color: var(--accent-primary); color: #fff; font-weight: 600; }
+
+.lm-place { display: flex; flex-direction: column; gap: 4px; padding: 0 2px; font-size: 12px; color: var(--text-muted); }
+.lm-place input {
+  height: 34px; padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+}
+
+.lm-roster { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; margin: 0 -4px; padding: 0 4px; }
+.lm-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 10px; }
+.lm-row:hover { background: var(--bg-hover); }
+.lm-row.sel { background: var(--bg-selected); }
+.lm-row-main { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; text-align: left; }
+.lm-row-main:disabled { cursor: default; }
+.lm-row-text { display: flex; flex-direction: column; min-width: 0; }
+.lm-row-text strong { line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lm-row-text span { font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.lm-mono {
+  width: 32px; height: 32px; flex: none;
+  border-radius: 9px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 700;
+}
+.lm-mono.off { opacity: 0.5; }
+.lm-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--success); }
+.lm-dot.paused { background: var(--warning); }
+.lm-launch {
+  height: 28px; padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-primary);
+  color: var(--accent-hover);
+  font-size: 12px; font-weight: 600;
+}
+.lm-launch:hover:not(:disabled) { background: var(--bg-selected); }
+.lm-none { color: var(--text-muted); padding: 12px 8px; }
+
+/* ── Wall ── */
+.lm-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 16px 20px; }
+.lm-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lm-toolbar > strong { font-size: 15px; }
+.lm-status { flex: 1; min-width: 120px; color: var(--text-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.lm-ghost, .lm-primary {
+  height: 32px; padding: 0 12px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.lm-ghost { border: 1px solid var(--border-color); background: var(--surface-raised); color: var(--text-secondary); }
+.lm-ghost:hover { background: var(--bg-hover); color: var(--text-primary); }
+.lm-ghost.on { border-color: var(--success); color: var(--success); }
+.lm-primary { background: var(--accent-primary); color: #fff; font-weight: 600; }
+.lm-primary:hover { background: var(--accent-hover); }
+
+.lm-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  gap: 14px;
+  justify-content: center;
+  align-content: start;
+  overflow: hidden;
+}
+
+.lm-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
+}
+.lm-card.sel { border-color: var(--accent-primary); box-shadow: 0 0 0 3px rgba(130, 114, 238, 0.28); }
+
+/* Same colour as the card, so any gap while a thumbnail settles never shows black. */
+.lm-screen { display: block; width: 100%; padding: 0; background: var(--bg-panel); position: relative; }
+.lm-screen.paused { background: var(--surface-raised); }
+.lm-screen:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
+.lm-paused {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  color: var(--warning); font-size: 14px; font-weight: 600;
+}
+.lm-paused small { color: var(--text-muted); font-size: 12px; font-weight: 400; }
+
+.lm-card-foot { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; box-sizing: border-box; }
+.lm-card-foot strong { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lm-state {
+  font-size: 11px; font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(114, 212, 173, 0.14);
+  color: var(--success);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.lm-state.paused { background: rgba(234, 191, 118, 0.14); color: var(--warning); }
+
+.lm-empty {
+  grid-column: 1 / -1;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding-top: 120px;
+  color: var(--text-muted);
+}
+.lm-empty strong { color: var(--text-primary); font-size: 15px; }

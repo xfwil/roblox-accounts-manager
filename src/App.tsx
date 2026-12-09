@@ -20,7 +20,7 @@ import { openLoginWindow } from './api/login';
 import { usePresence } from './hooks/usePresence';
 import type { AccountView } from './types/account';
 import { getSettings } from './api/settings';
-import './workspace.css';
+import { openMonitorWindow } from './api/monitor';
 import './shell.css';
 
 function App() {
@@ -186,7 +186,7 @@ function App() {
 
   return (
     <div className="app-container">
-      <WorkspaceNav groups={groups} selectedGroup={selectedGroup} onGroup={(g) => { setSelectedGroup(g); setView('accounts'); }} onGroups={() => setView('groups')} count={accounts.length} onServers={() => setView('servers')} onReports={() => setView('reports')} onTransfer={() => setIsImportExportOpen(true)} onSettings={() => setIsSettingsOpen(true)} onMultiLogin={() => setView('multilogin')} activeView={view} />
+      <WorkspaceNav groups={groups} selectedGroup={selectedGroup} onGroup={(g) => { setSelectedGroup(g); setView('accounts'); }} onGroups={() => setView('groups')} count={accounts.length} onServers={() => setView('servers')} onReports={() => setView('reports')} onTransfer={() => setIsImportExportOpen(true)} onSettings={() => setIsSettingsOpen(true)} onMultiLogin={() => setView('multilogin')} onMonitor={() => openMonitorWindow().catch(err => setNotice(String(err)))} activeView={view} />
       <div className="workspace-shell">
       <header className="workspace-header">
         <div className="workspace-breadcrumb">Workspace <span>/</span> <strong>{view === 'multilogin' ? 'Multi-login' : view === 'servers' ? 'Server browser' : view === 'reports' ? 'Reports' : view === 'groups' ? 'Groups' : selectedGroup === 'All' ? 'All accounts' : selectedGroup}</strong></div>
