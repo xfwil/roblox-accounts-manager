@@ -6,6 +6,8 @@ mod error;
 mod models;
 #[cfg(windows)]
 mod monitor;
+#[cfg(windows)]
+mod multi_roblox;
 mod nexus;
 mod roblox;
 mod state;
@@ -16,56 +18,6 @@ use commands::SettingsPath;
 use state::AppState;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
-
-/// Hold the Roblox singleton mutexes to allow multiple Roblox instances.
-/// Roblox uses TWO named mutexes to prevent multiple instances:
-/// - "ROBLOX_singletonMutex" (legacy, still checked)
-/// - "ROBLOX_singletonEvent" (modern, primary singleton check since ~2024)
-/// By acquiring both before Roblox launches, we bypass the restriction.
-#[cfg(target_os = "windows")]
-fn acquire_multi_roblox_mutex() -> bool {
-    unsafe {
-        let mut success = true;
-
-        // Acquire legacy mutex
-        let name1: Vec<u16> = "ROBLOX_singletonMutex\0".encode_utf16().collect();
-        let handle1 = windows_sys::Win32::System::Threading::CreateMutexW(
-            std::ptr::null(),
-            1, // bInitialOwner = TRUE
-            name1.as_ptr(),
-        );
-        if handle1.is_null() {
-            log::warn!("Failed to acquire ROBLOX_singletonMutex");
-            success = false;
-        } else {
-            // Intentionally leak — must be held for the app's lifetime
-            log::info!("Acquired ROBLOX_singletonMutex");
-        }
-
-        // Acquire modern singleton event mutex
-        let name2: Vec<u16> = "ROBLOX_singletonEvent\0".encode_utf16().collect();
-        let handle2 = windows_sys::Win32::System::Threading::CreateMutexW(
-            std::ptr::null(),
-            1, // bInitialOwner = TRUE
-            name2.as_ptr(),
-        );
-        if handle2.is_null() {
-            log::warn!("Failed to acquire ROBLOX_singletonEvent");
-            success = false;
-        } else {
-            // Intentionally leak — must be held for the app's lifetime
-            log::info!("Acquired ROBLOX_singletonEvent");
-        }
-
-        if success {
-            log::info!("Multi-Roblox enabled (both mutexes acquired)");
-        } else {
-            log::warn!("Multi-Roblox may not work — not all mutexes acquired");
-        }
-
-        success
-    }
-}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -156,7 +108,7 @@ pub fn run() {
             // We intentionally never release this — it must be held for the app's lifetime.
             #[cfg(target_os = "windows")]
             {
-                let _ = acquire_multi_roblox_mutex();
+                let _ = multi_roblox::ensure();
             }
 
             // Manage app state

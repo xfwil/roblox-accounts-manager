@@ -92,6 +92,9 @@ pub async fn join_game(
         store.update_account(account)?;
     }
 
+    // Re-claim the singleton names in case a Roblox client grabbed them since startup.
+    #[cfg(windows)]
+    crate::multi_roblox::ensure();
     let pid = RobloxClient::launch_roblox(&auth_ticket, &options, browser_tracker_id)?;
     // Lets the live monitor tell which Roblox window belongs to this account.
     #[cfg(windows)]
