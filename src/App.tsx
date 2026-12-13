@@ -21,6 +21,7 @@ import { usePresence } from './hooks/usePresence';
 import type { AccountView } from './types/account';
 import { getSettings } from './api/settings';
 import { openMonitorWindow } from './api/monitor';
+import './workspace.css';
 import './shell.css';
 
 function App() {
