@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { joinGame, resolveShareLink, resolvePrivateServer } from '../api/game';
 import { useRecentHistory } from '../hooks/useRecentHistory';
 import { usePresets } from '../hooks/usePresets';
+import { useGameNames, fetchGameName } from '../hooks/useGameNames';
 import './JoinGameBar.css';
 import { Modal } from './Modal';
 
@@ -112,7 +113,7 @@ function shortenLabel(value: string): string {
 }
 
 interface DropdownProps {
-  entries: { value: string; label: string }[];
+  entries: { value: string; label: string; game?: string | null }[];
   onSelect: (value: string) => void;
   onRemove: (value: string) => void;
   visible: boolean;
@@ -163,7 +164,14 @@ function RecentDropdown({ entries, onSelect, onRemove, visible, onClose, inputRe
             <circle cx="12" cy="12" r="10" />
             <polyline points="12 6 12 12 16 14" />
           </svg>
-          <span className="recent-label" title={entry.value}>{entry.label}</span>
+          <span className="recent-label" title={entry.game ? `${entry.game}\n${entry.value}` : entry.value}>
+            {entry.game && !entry.label.startsWith(entry.game) ? (
+              <>
+                <span className="recent-game">{entry.game}</span>
+                <span className="recent-sub">{entry.label}</span>
+              </>
+            ) : entry.label}
+          </span>
           <button
             className="recent-remove"
             onMouseDown={(e) => {
@@ -196,6 +204,19 @@ export function JoinGameBar({ selectedAccountIds }: JoinGameBarProps) {
   const placeHistory = useRecentHistory('place');
   const psHistory = useRecentHistory('ps');
   const { presets, addPreset, updatePreset, removePreset } = usePresets();
+
+  // Game names for every place ID on screen; the typed one waits for a pause in typing
+  const typedPlaceId = parsePlaceId(placeIdInput);
+  const presetPlaceId = (p: { place_id: string; ps_link: string }) =>
+    parsePlaceId(p.place_id) ?? parsePlaceId(p.ps_link, false);
+  const listedPlaceIds = [
+    ...placeHistory.entries.map(e => parsePlaceId(e.value)),
+    ...psHistory.entries.map(e => parsePlaceId(e.value, false)),
+    ...presets.map(presetPlaceId),
+  ];
+  const gameName = useGameNames(listedPlaceIds);
+  useGameNames([typedPlaceId], 400);
+  const typedGame = gameName(typedPlaceId);
 
   // 'list' = show presets, 'save' = show save form, 'edit' = edit existing, null = closed
   const [presetView, setPresetView] = useState<'list' | 'save' | 'edit' | null>(null);
@@ -264,7 +285,10 @@ export function JoinGameBar({ selectedAccountIds }: JoinGameBarProps) {
         placeHistory.addEntry(placeIdInput.trim(), shortenLabel(placeIdInput.trim()));
       }
       if (psLinkInput.trim()) {
-        psHistory.addEntry(psLinkInput.trim(), shortenLabel(psLinkInput.trim()));
+        // Share links don't carry the place ID, so keep the game name in the saved label
+        const value = psLinkInput.trim();
+        const short = shortenLabel(value);
+        fetchGameName(placeId).then(name => psHistory.addEntry(value, name ? `${name} · ${short}` : short));
       }
 
       // If joining a private server, try to pre-resolve the access code once.
@@ -429,7 +453,7 @@ export function JoinGameBar({ selectedAccountIds }: JoinGameBarProps) {
             </button>
           )}
           <RecentDropdown
-            entries={placeHistory.entries}
+            entries={placeHistory.entries.map(e => ({ ...e, game: gameName(parsePlaceId(e.value)) }))}
             onSelect={(val) => { setPlaceIdInput(val); setShowPlaceHistory(false); }}
             onRemove={(val) => placeHistory.removeEntry(val)}
             visible={showPlaceHistory}
@@ -437,6 +461,7 @@ export function JoinGameBar({ selectedAccountIds }: JoinGameBarProps) {
             inputRef={placeInputRef}
           />
         </div>
+        {typedGame && <span className="join-hint join-game-name" title={typedGame}>{typedGame}</span>}
       </div>
       <div className="join-field">
         <label>Server Link / Job ID</label>
@@ -470,7 +495,7 @@ export function JoinGameBar({ selectedAccountIds }: JoinGameBarProps) {
             </button>
           )}
           <RecentDropdown
-            entries={psHistory.entries}
+            entries={psHistory.entries.map(e => ({ ...e, game: gameName(parsePlaceId(e.value, false)) }))}
             onSelect={(val) => { setPsLinkInput(val); setShowPsHistory(false); }}
             onRemove={(val) => psHistory.removeEntry(val)}
             visible={showPsHistory}
@@ -524,7 +549,12 @@ export function JoinGameBar({ selectedAccountIds }: JoinGameBarProps) {
                   <svg className="preset-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
                   </svg>
-                  <span className="preset-label" title={`${p.place_id} | ${p.ps_link}`}>{p.name}</span>
+                  <span className="preset-label" title={`${p.place_id} | ${p.ps_link}`}>
+                    {p.name}
+                    {gameName(presetPlaceId(p)) && gameName(presetPlaceId(p)) !== p.name && (
+                      <span className="preset-game">{gameName(presetPlaceId(p))}</span>
+                    )}
+                  </span>
                   <button
                     className="preset-edit-btn"
                     onMouseDown={(e) => {

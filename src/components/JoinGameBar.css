@@ -365,3 +365,29 @@
 .spin {
   animation: spin 1s linear infinite;
 }
+
+/* Game name next to place IDs */
+.join-game-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--accent-hover);
+}
+
+.recent-game {
+  color: var(--text-primary);
+}
+
+.recent-sub {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.preset-game {
+  display: block;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

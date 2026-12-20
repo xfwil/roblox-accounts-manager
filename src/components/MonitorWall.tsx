@@ -6,6 +6,7 @@ import {
 import { listAccounts } from '../api/accounts';
 import { joinGame } from '../api/game';
 import { getRecentPlaceIds } from '../api/presets';
+import { useGameNames } from '../hooks/useGameNames';
 import { getSettings } from '../api/settings';
 import type { AccountView } from '../types/account';
 import './MonitorWall.css';
@@ -60,6 +61,8 @@ export function MonitorWall() {
   const [filter, setFilter] = useState<Filter>('running');
   const [query, setQuery] = useState('');
   const [placeId, setPlaceId] = useState('');
+  const placeNum = Number(placeId) || null;
+  const placeGame = useGameNames([placeNum], 400)(placeNum);
   const [launching, setLaunching] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
@@ -250,6 +253,7 @@ export function MonitorWall() {
           <label className="lm-place">
             <span>Launch into Place ID</span>
             <input inputMode="numeric" placeholder="e.g. 127888232241302" value={placeId} onChange={e => setPlaceId(e.target.value.replace(/\D/g, ''))} />
+            {placeGame && <small className="lm-place-game" title={placeGame}>{placeGame}</small>}
           </label>
         )}
 

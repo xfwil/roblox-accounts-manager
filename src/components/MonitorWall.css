@@ -53,6 +53,7 @@
   background: var(--bg-secondary);
   color: var(--text-primary);
 }
+.lm-place-game { font-size: 11.5px; color: var(--accent-hover); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .lm-roster { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; margin: 0 -4px; padding: 0 4px; }
 .lm-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 10px; }
