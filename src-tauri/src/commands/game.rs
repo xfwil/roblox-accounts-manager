@@ -1,6 +1,7 @@
 use tauri::State;
 use uuid::Uuid;
 
+use crate::commands::{AppSettings, SettingsPath};
 use crate::error::{AppError, AppResult};
 use crate::join::{self, JoinRequest, LastJoins};
 use crate::roblox::{GameDetails, GameServer, RobloxClient};
@@ -17,11 +18,13 @@ pub async fn join_game(
     launch_args: Option<String>,
     state: State<'_, AppState>,
     last: State<'_, LastJoins>,
+    settings_path: State<'_, SettingsPath>,
 ) -> AppResult<u32> {
     let uuid = Uuid::parse_str(&account_id)
         .map_err(|e| AppError::Other(format!("Invalid UUID: {}", e)))?;
     let request = JoinRequest { place_id, job_id, follow_user_id, link_code, launch_args };
-    join::launch(&state, &last, uuid, request).await
+    let settings = AppSettings::load(&settings_path.0);
+    join::launch(&state, &last, &settings, uuid, request).await
 }
 
 /// Get servers for a place

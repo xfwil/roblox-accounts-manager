@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::commands::{resolve_share, JoinPreset};
+use crate::commands::{resolve_share, AppSettings, JoinPreset};
 use crate::error::{AppError, AppResult};
 use crate::roblox::{LaunchOptions, RobloxClient};
 use crate::state::AppState;
@@ -76,7 +76,13 @@ impl LastJoins {
 // ───────────────────────────── launching ─────────────────────────────
 
 /// Launch Roblox for `account`. Returns the client's PID.
-pub async fn launch(state: &AppState, last: &LastJoins, account: Uuid, req: JoinRequest) -> AppResult<u32> {
+pub async fn launch(
+    state: &AppState,
+    last: &LastJoins,
+    settings: &AppSettings,
+    account: Uuid,
+    req: JoinRequest,
+) -> AppResult<u32> {
     // Throttle: wait if we joined too recently to avoid CAPTCHA/rate-limit
     {
         let mut throttle = state.join_throttle.lock().await;
@@ -137,6 +143,10 @@ pub async fn launch(state: &AppState, last: &LastJoins, account: Uuid, req: Join
     // Re-claim the singleton names in case a Roblox client grabbed them since startup.
     #[cfg(windows)]
     crate::multi_roblox::ensure();
+    // As late as possible: a client that closes in the meantime saves its own size.
+    if settings.roblox_width > 0 && settings.roblox_height > 0 {
+        crate::window_size::apply(settings.roblox_width, settings.roblox_height);
+    }
     let pid = RobloxClient::launch_roblox(&auth_ticket, &options, browser_tracker_id)?;
     // Lets the live monitor tell which Roblox window belongs to this account.
     #[cfg(windows)]

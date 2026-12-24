@@ -4,6 +4,9 @@ import type { AppSettings } from '../types/game';
 import './SettingsDialog.css';
 import { Modal } from './Modal';
 
+/** Sizes offered for the Roblox window; any other size is "custom". */
+const WINDOW_SIZES = ['816x638', '1024x768', '1280x720'];
+
 interface SettingsDialogProps {
   isOpen: boolean;
   onClose: () => void;
@@ -12,6 +15,7 @@ interface SettingsDialogProps {
 export function SettingsDialog({ isOpen, onClose }: SettingsDialogProps) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [themes, setThemes] = useState<string[]>([]);
+  const [customSize, setCustomSize] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -22,6 +26,8 @@ export function SettingsDialog({ isOpen, onClose }: SettingsDialogProps) {
     Promise.all([getSettings(), getThemes()]).then(([settingsData, themesData]) => {
       if (!active) return;
       setSettings(settingsData);
+      const { roblox_width: width, roblox_height: height } = settingsData;
+      setCustomSize(width > 0 && !WINDOW_SIZES.includes(`${width}x${height}`));
       setThemes(themesData);
     }).catch(() => {
       if (active) setError('Failed to load settings. Make sure the backend is running.');
@@ -70,6 +76,26 @@ export function SettingsDialog({ isOpen, onClose }: SettingsDialogProps) {
     setError(null);
     setSuccess(null);
   };
+
+  const handleWindowSize = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    if (!settings) return;
+
+    const { value } = e.target;
+    setCustomSize(value === 'custom');
+    // "Custom" starts from the size that was set, or else from the first one.
+    const keep = value === 'custom' && settings.roblox_width > 0;
+    if (!keep) {
+      const size = value === 'off' ? '0x0' : value === 'custom' ? WINDOW_SIZES[0] : value;
+      const [roblox_width, roblox_height] = size.split('x').map(Number);
+      setSettings({ ...settings, roblox_width, roblox_height });
+    }
+    setError(null);
+    setSuccess(null);
+  };
+
+  const windowSize = customSize ? 'custom'
+    : settings && settings.roblox_width > 0 ? `${settings.roblox_width}x${settings.roblox_height}`
+    : 'off';
 
   if (!isOpen) return null;
 
@@ -138,6 +164,50 @@ export function SettingsDialog({ isOpen, onClose }: SettingsDialogProps) {
                   min={0}
                 />
               </div>
+
+              <div className="form-group">
+                <label htmlFor="window_size">Roblox Window Size (all accounts)</label>
+                <select id="window_size" className="input-field" value={windowSize} onChange={handleWindowSize}>
+                  <option value="off">Leave Roblox alone</option>
+                  {WINDOW_SIZES.map(s => (
+                    <option key={s} value={s}>{s.replace('x', ' x ')}</option>
+                  ))}
+                  <option value="custom">Custom</option>
+                </select>
+              </div>
+
+              {customSize && (
+                <div className="form-row">
+                  <div className="form-group">
+                    <label htmlFor="roblox_width">Width</label>
+                    <input
+                      type="number"
+                      id="roblox_width"
+                      name="roblox_width"
+                      className="input-field"
+                      value={settings.roblox_width}
+                      onChange={handleChange}
+                      min={100}
+                      max={9999}
+                      required
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label htmlFor="roblox_height">Height</label>
+                    <input
+                      type="number"
+                      id="roblox_height"
+                      name="roblox_height"
+                      className="input-field"
+                      value={settings.roblox_height}
+                      onChange={handleChange}
+                      min={100}
+                      max={9999}
+                      required
+                    />
+                  </div>
+                </div>
+              )}
 
               <div className="form-group checkbox-group">
                 <input

@@ -28,6 +28,7 @@
 | **Login via WebView** | Browser-based login flow for secure cookie capture |
 | **Encrypted Storage** | AES-256 encrypted credentials |
 | **System Tray** | Keeps running in the tray after the window is closed (can be turned off in Settings) |
+| **Window Size** | Open every Roblox window at one size (off by default, in Settings) |
 | **Theming** | Custom theme support |
 
 ## Tech Stack

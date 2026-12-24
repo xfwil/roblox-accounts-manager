@@ -16,6 +16,7 @@ mod sessions;
 mod state;
 mod storage;
 mod webapi;
+mod window_size;
 
 use commands::{AppSettings, SettingsPath};
 use state::AppState;

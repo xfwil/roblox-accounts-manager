@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
-use crate::commands::{load_presets, JoinDataPath};
+use crate::commands::{load_presets, AppSettings, JoinDataPath, SettingsPath};
 use crate::error::AppError;
 use crate::join::{self, JoinRequest, LastJoins};
 use crate::local_auth::LocalAuth;
@@ -228,7 +228,8 @@ async fn join_account(
     };
 
     let place_id = request.place_id;
-    match join::launch(&state, &last, id, request).await {
+    let settings = AppSettings::load(&app.state::<SettingsPath>().0);
+    match join::launch(&state, &last, &settings, id, request).await {
         Ok(pid) => ok(Joined { pid, place_id, source }),
         Err(e) => {
             let code = join::failure_code(&state, &id, &e).await;

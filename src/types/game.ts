@@ -65,6 +65,8 @@ export interface AppSettings {
   theme: string;
   auto_refresh_minutes: number;
   close_to_tray: boolean;
+  roblox_width: number; // 0 = leave Roblox's window alone
+  roblox_height: number;
 }
 
 // Presence types

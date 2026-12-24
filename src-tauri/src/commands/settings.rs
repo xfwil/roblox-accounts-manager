@@ -19,6 +19,9 @@ pub struct AppSettings {
     pub auto_refresh_minutes: u32,
     /// Closing the main window keeps RAM running in the tray (Neva Sleep needs it)
     pub close_to_tray: bool,
+    /// Size every Roblox window opens with (0 = leave Roblox alone)
+    pub roblox_width: u32,
+    pub roblox_height: u32,
 }
 
 impl Default for AppSettings {
@@ -29,6 +32,8 @@ impl Default for AppSettings {
             theme: "dark".into(),
             auto_refresh_minutes: 0,
             close_to_tray: true,
+            roblox_width: 0,
+            roblox_height: 0,
         }
     }
 }
