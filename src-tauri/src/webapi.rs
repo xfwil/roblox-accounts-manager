@@ -172,8 +172,11 @@ async fn get_sessions(AxumState(app): AxumState<AppHandle>) -> ApiResult<session
 
 #[derive(Deserialize, Default)]
 struct JoinBody {
-    /// A preset saved in RAM. Without it, the account goes to its last game.
+    /// A preset saved in RAM.
     preset_id: Option<String>,
+    /// A Place ID, or a link to a game or private server. With neither, the
+    /// account goes to its last game.
+    place: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -209,18 +212,21 @@ async fn join_account(
     }
 
     let no_game = || fail(StatusCode::CONFLICT, "no_game", "No game to join yet");
-    let (request, source) = match body.preset_id {
-        Some(preset_id) => {
+    let unresolved = |e: AppError| fail(StatusCode::BAD_GATEWAY, "launch_failed", e.to_string());
+    let (request, source) = match (body.preset_id, body.place) {
+        (Some(preset_id), _) => {
             let preset = load_presets(&app.state::<JoinDataPath>().0)
                 .into_iter()
                 .find(|p| p.id == preset_id)
                 .ok_or_else(|| fail(StatusCode::NOT_FOUND, "preset_not_found", "Preset not found"))?;
-            let target = join::preset_target(&state.roblox, &preset)
-                .await
-                .map_err(|e| fail(StatusCode::BAD_GATEWAY, "launch_failed", e.to_string()))?;
+            let target = join::preset_target(&state.roblox, &preset).await.map_err(unresolved)?;
             (target.ok_or_else(no_game)?, "preset")
         }
-        None => {
+        (None, Some(place)) => {
+            let target = join::place_target(&state.roblox, &place).await.map_err(unresolved)?;
+            (target.ok_or_else(no_game)?, "place")
+        }
+        (None, None) => {
             let game = last.get(&id).ok_or_else(no_game)?;
             let request = JoinRequest { place_id: game.place_id, link_code: game.link_code, ..Default::default() };
             (request, "last")

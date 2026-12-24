@@ -69,7 +69,7 @@ account cookies, so treat it like one.
 |---|---|
 | `GET /health` | Version |
 | `GET /sessions` | Every account with its running client, presence, last game, and the preset names |
-| `POST /accounts/{id}/join` | Open Roblox. Body `{"preset_id": "..."}`, or nothing for the last game |
+| `POST /accounts/{id}/join` | Open Roblox. Body `{"preset_id": "..."}`, `{"place": "a Place ID or server link"}`, or nothing for the last game |
 | `GET /accounts`, `/accounts/count`, `/accounts/{id}` | Account details |
 | `GET /accounts/{id}/cookie` | The account's cookie |
 | `GET /groups` | Group names |

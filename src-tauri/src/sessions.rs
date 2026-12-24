@@ -80,6 +80,8 @@ pub struct LastGame {
 pub struct Session {
     pub id: Uuid,
     pub username: String,
+    /// On Roblox, for showing the avatar.
+    pub user_id: Option<u64>,
     pub alias: Option<String>,
     pub groups: Vec<String>,
     /// The account's running Roblox client, if any.
@@ -163,6 +165,7 @@ pub async fn snapshot(app: &AppHandle) -> AppResult<Sessions> {
                 groups: a.effective_groups(),
                 id: a.id,
                 username: a.username,
+                user_id: a.user_id,
                 alias: a.alias.filter(|s| !s.trim().is_empty()),
             })
             .collect(),

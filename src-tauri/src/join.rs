@@ -188,9 +188,22 @@ pub async fn failure_code(state: &AppState, account: &Uuid, err: &AppError) -> &
 /// The game a saved preset points at. Mirrors the parsing in JoinGameBar.tsx.
 /// A job id in the preset is ignored, for the reason given on `LastJoins`.
 pub async fn preset_target(roblox: &RobloxClient, preset: &JoinPreset) -> AppResult<Option<JoinRequest>> {
-    let link = preset.ps_link.trim();
+    target(roblox, parse_place_id(&preset.place_id, true), &preset.ps_link).await
+}
+
+/// The game behind one typed value: a Place ID, or a link to a game or private server.
+pub async fn place_target(roblox: &RobloxClient, place: &str) -> AppResult<Option<JoinRequest>> {
+    // A plain number is always the place. Long ones look like a server code too.
+    if let Ok(place_id) = place.trim().parse() {
+        return Ok(Some(JoinRequest { place_id, ..Default::default() }));
+    }
+    target(roblox, None, place).await
+}
+
+async fn target(roblox: &RobloxClient, place_id: Option<u64>, link: &str) -> AppResult<Option<JoinRequest>> {
+    let link = link.trim();
     let link_code = parse_link_code(link);
-    if let Some(place_id) = parse_place_id(&preset.place_id, true).or_else(|| parse_place_id(link, false)) {
+    if let Some(place_id) = place_id.or_else(|| parse_place_id(link, false)) {
         return Ok(Some(JoinRequest { place_id, link_code, ..Default::default() }));
     }
     if link.is_empty() || parse_job_id(link).is_some() {
@@ -308,6 +321,22 @@ mod tests {
         assert_eq!((got.place_id, got.job_id, got.link_code), (77, None, None));
         assert_eq!(preset_target(&roblox, &preset("", "")).await.unwrap(), None);
         assert_eq!(preset_target(&roblox, &preset("", JOB)).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn typed_places_that_need_no_lookup() {
+        let roblox = RobloxClient::new();
+        for (typed, want) in [
+            (" 8737899170 ", Some((8737899170, None))),
+            ("1234567890123456", Some((1234567890123456, None))),
+            ("https://www.roblox.com/games/55/Some-Game", Some((55, None))),
+            ("roblox.com/games/55?privateServerLinkCode=1234567890", Some((55, Some("1234567890")))),
+            ("", None),
+            (JOB, None),
+        ] {
+            let got = place_target(&roblox, typed).await.unwrap();
+            assert_eq!(got.as_ref().map(|r| (r.place_id, r.link_code.as_deref())), want, "{typed}");
+        }
     }
 
     #[test]
