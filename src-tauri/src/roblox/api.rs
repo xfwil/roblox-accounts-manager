@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use reqwest::header::{HeaderMap, HeaderValue, COOKIE, USER_AGENT, ACCEPT, ACCEPT_LANGUAGE};
 use serde::Deserialize;
 
@@ -236,24 +238,33 @@ impl RobloxClient {
         r.json::<V>().await.ok().map(|v| v.client_version_upload)
     }
 
+    /// Public (no cookie): user ids by the name asked for, in lower case. Up to
+    /// 100 names; the ones Roblox doesn't know are left out.
+    pub async fn user_ids(&self, usernames: &[String]) -> AppResult<HashMap<String, u64>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Found { requested_username: String, id: u64 }
+        #[derive(Deserialize)]
+        struct Lookup { data: Vec<Found> }
+        let resp = self.client
+            .post("https://users.roblox.com/v1/usernames/users")
+            .json(&serde_json::json!({ "usernames": usernames, "excludeBannedUsers": false }))
+            .send().await?;
+        if !resp.status().is_success() {
+            return Err(AppError::RobloxApi(format!("Username lookup failed: {}", resp.status())));
+        }
+        let found: Lookup = resp.json().await?;
+        Ok(found.data.into_iter().map(|f| (f.requested_username.to_lowercase(), f.id)).collect())
+    }
+
     /// Public (no cookie) permanent-ban check: `isBanned` on users/{id}.
     /// Every authenticated API just says "moderated"; this tells a permanent
     /// ban (true) from an unlockable one (false). Looks the id up by name if unknown.
     pub async fn is_banned(&self, user_id: Option<u64>, username: &str) -> AppResult<bool> {
-        #[derive(Deserialize)]
-        struct Found { id: u64 }
-        #[derive(Deserialize)]
-        struct Lookup { data: Vec<Found> }
         let id = match user_id {
             Some(id) => id,
-            None => {
-                let r: Lookup = self.client
-                    .post("https://users.roblox.com/v1/usernames/users")
-                    .json(&serde_json::json!({ "usernames": [username], "excludeBannedUsers": false }))
-                    .send().await?.json().await?;
-                r.data.first().map(|f| f.id)
-                    .ok_or_else(|| AppError::RobloxApi(format!("User {username} not found")))?
-            }
+            None => self.user_ids(&[username.to_string()]).await?.into_values().next()
+                .ok_or_else(|| AppError::RobloxApi(format!("User {username} not found")))?,
         };
         // Public endpoint is rate-limited; bulk refresh can hit 429, so back off and retry.
         let mut last = String::new();

@@ -264,6 +264,16 @@ impl AccountStore {
         Ok(())
     }
 
+    /// Fill in the Roblox user id of an account that was imported without one.
+    pub fn set_user_id(&mut self, id: &Uuid, user_id: u64) -> AppResult<()> {
+        let account = self.accounts.get_mut(id).ok_or_else(|| AppError::AccountNotFound(id.to_string()))?;
+        if account.user_id.is_none() {
+            account.user_id = Some(user_id);
+            self.save()?;
+        }
+        Ok(())
+    }
+
     /// Update the cookie for an account
     pub fn update_cookie(&mut self, account_id: &Uuid, cookie: &str) -> AppResult<()> {
         if !self.accounts.contains_key(account_id) {

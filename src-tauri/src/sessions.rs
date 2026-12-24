@@ -25,6 +25,9 @@ const PRESENCE_TTL: Duration = Duration::from_secs(20);
 const PRESENCE_TIMEOUT: Duration = Duration::from_secs(8);
 /// Accounts checked with their own cookie at the same time.
 const OWN_CHECKS: usize = 5;
+/// Names per lookup, and the wait after one that failed.
+const NAMES_AT_ONCE: usize = 100;
+const NAMES_RETRY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,7 +83,8 @@ pub struct LastGame {
 pub struct Session {
     pub id: Uuid,
     pub username: String,
-    /// On Roblox, for showing the avatar.
+    /// On Roblox, for showing the avatar. Looked up by name until the account's
+    /// own cookie has told.
     pub user_id: Option<u64>,
     pub alias: Option<String>,
     pub groups: Vec<String>,
@@ -142,11 +146,11 @@ pub async fn snapshot(app: &AppHandle) -> AppResult<Sessions> {
     let accounts = state.store.lock().map_err(|_| AppError::Other("Lock poisoned".into()))?.list_accounts();
     let (mut clients, unmatched_pids) = running(&accounts).await?;
 
-    let to_check: Vec<(Uuid, u64, ClientKey)> = accounts
-        .iter()
-        .filter_map(|a| Some((a.id, a.user_id?, clients.get(&a.id)?.key())))
-        .collect();
+    let to_check: Vec<(Uuid, Option<u64>, ClientKey)> =
+        accounts.iter().filter_map(|a| Some((a.id, a.user_id, clients.get(&a.id)?.key()))).collect();
     let presence = check_presence(app, to_check).await;
+    look_up_names(app, &accounts);
+    let names = NAMES.lock().unwrap_or_else(|e| e.into_inner()).ids.clone();
 
     let last = app.state::<LastJoins>();
     let presets = load_presets(&app.state::<JoinDataPath>().0);
@@ -164,14 +168,87 @@ pub async fn snapshot(app: &AppHandle) -> AppResult<Sessions> {
                 }),
                 groups: a.effective_groups(),
                 id: a.id,
+                user_id: a.user_id.or_else(|| *names.get(&a.username.to_lowercase())?),
                 username: a.username,
-                user_id: a.user_id,
                 alias: a.alias.filter(|s| !s.trim().is_empty()),
             })
             .collect(),
         unmatched_pids,
         presets: presets.into_iter().map(|p| PresetName { id: p.id, name: p.name }).collect(),
     })
+}
+
+// ───────────────────────────── user ids ─────────────────────────────
+
+/// Accounts can be imported without a Roblox user id. Their name finds one good
+/// enough for a picture. It is never saved or asked about: a name typed wrong
+/// would answer for a stranger, and the client would be closed for it.
+#[derive(Default)]
+struct Names {
+    /// By name in lower case. `None`: asked, and Roblox has no such user.
+    ids: HashMap<String, Option<u64>>,
+    not_before: Option<Instant>,
+}
+
+static NAMES: LazyLock<Mutex<Names>> = LazyLock::new(Mutex::default);
+
+fn unknown_names(accounts: &[Account], known: &HashMap<String, Option<u64>>) -> Vec<String> {
+    let valid = |n: &str| (3..=20).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let mut names: Vec<String> = accounts
+        .iter()
+        .filter(|a| a.user_id.is_none() && valid(&a.username))
+        .map(|a| a.username.to_lowercase())
+        .filter(|n| !known.contains_key(n))
+        .collect();
+    names.sort();
+    names.dedup();
+    names.truncate(NAMES_AT_ONCE);
+    names
+}
+
+/// In the background: the answer is there the next time somebody asks.
+fn look_up_names(app: &AppHandle, accounts: &[Account]) {
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    if names.not_before.is_some_and(|at| Instant::now() < at) {
+        return;
+    }
+    let wanted = unknown_names(accounts, &names.ids);
+    if wanted.is_empty() {
+        return;
+    }
+    names.not_before = Some(Instant::now() + NAMES_RETRY);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        match app.state::<AppState>().roblox.user_ids(&wanted).await {
+            Ok(found) => {
+                let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+                names.ids.extend(wanted.into_iter().map(|n| {
+                    let id = found.get(&n).copied();
+                    (n, id)
+                }));
+                names.not_before = None;
+            }
+            Err(e) => log::warn!("Could not look up {} user ids: {}", wanted.len(), e),
+        }
+    });
+}
+
+/// The account's real user id, from its own cookie. Saved, so this is asked once.
+async fn own_id(app: &AppHandle, account: &Uuid) -> Result<u64, Presence> {
+    let state = app.state::<AppState>();
+    let store = || state.store.lock().map_err(|_| Presence::Unknown);
+    let cookie = store()?.get_cookie(account).map_err(|_| Presence::Unknown)?;
+    match tokio::time::timeout(PRESENCE_TIMEOUT, state.roblox.get_authenticated_user(&cookie)).await {
+        Ok(Ok(user)) => {
+            if let Err(e) = store()?.set_user_id(account, user.id) {
+                log::warn!("[{}] Could not save the user id: {}", account, e);
+            }
+            Ok(user.id)
+        }
+        Ok(Err(AppError::InvalidCookie(_))) => Err(Presence::CookieInvalid),
+        Ok(Err(AppError::Moderated(_))) => Err(Presence::Moderated),
+        _ => Err(Presence::Unknown),
+    }
 }
 
 // ───────────────────────────── presence ─────────────────────────────
@@ -188,7 +265,7 @@ fn cached(cache: &Cache, id: &Uuid, client: ClientKey) -> Option<Presence> {
     (*about == client).then_some(*presence)
 }
 
-async fn check_presence(app: &AppHandle, accounts: Vec<(Uuid, u64, ClientKey)>) -> HashMap<Uuid, Presence> {
+async fn check_presence(app: &AppHandle, accounts: Vec<(Uuid, Option<u64>, ClientKey)>) -> HashMap<Uuid, Presence> {
     let mut known: HashMap<Uuid, Presence> = HashMap::new();
     let mut stale = Vec::new();
     let clients: HashMap<Uuid, ClientKey> = accounts.iter().map(|(id, _, client)| (*id, *client)).collect();
@@ -223,8 +300,33 @@ async fn check_presence(app: &AppHandle, accounts: Vec<(Uuid, u64, ClientKey)>) 
 /// First one request for everyone, then each account that didn't come back
 /// in-game asks about itself: accounts can hide their status from others, and a
 /// hidden status looks exactly like being offline.
-async fn ask_roblox(app: &AppHandle, accounts: Vec<(Uuid, u64)>) -> HashMap<Uuid, Presence> {
+async fn ask_roblox(app: &AppHandle, all: Vec<(Uuid, Option<u64>)>) -> HashMap<Uuid, Presence> {
     let mut result: HashMap<Uuid, Presence> = HashMap::new();
+    let slots = Arc::new(Semaphore::new(OWN_CHECKS));
+
+    let mut accounts: Vec<(Uuid, u64)> = Vec::new();
+    let mut tasks = JoinSet::new();
+    for (id, user) in all {
+        if let Some(user) = user {
+            accounts.push((id, user));
+            continue;
+        }
+        let (app, slots) = (app.clone(), slots.clone());
+        tasks.spawn(async move {
+            let _slot = slots.acquire_owned().await;
+            (id, own_id(&app, &id).await)
+        });
+    }
+    while let Some(done) = tasks.join_next().await {
+        match done {
+            Ok((id, Ok(user))) => accounts.push((id, user)),
+            Ok((id, Err(presence))) => {
+                result.insert(id, presence);
+            }
+            Err(_) => {}
+        }
+    }
+
     let users: Vec<u64> = accounts.iter().map(|(_, user)| *user).collect();
     for (id, _) in accounts.iter().take(3) {
         match ask(app, id, &users).await {
@@ -241,12 +343,12 @@ async fn ask_roblox(app: &AppHandle, accounts: Vec<(Uuid, u64)>) -> HashMap<Uuid
             // Roblox or the network is the problem: nobody gets an answer.
             Err(e) => {
                 log::warn!("Presence check failed: {}", e);
-                return accounts.into_iter().map(|(id, _)| (id, Presence::Unknown)).collect();
+                result.extend(accounts.into_iter().map(|(id, _)| (id, Presence::Unknown)));
+                return result;
             }
         }
     }
 
-    let slots = Arc::new(Semaphore::new(OWN_CHECKS));
     let mut tasks = JoinSet::new();
     for (id, user) in accounts.into_iter().filter(|(id, _)| !result.contains_key(id)) {
         let (app, slots) = (app.clone(), slots.clone());
@@ -290,6 +392,20 @@ mod tests {
         assert_eq!(cached(&cache, &id, (10, 111)), Some(Presence::InGame));
         assert_eq!(cached(&cache, &id, (20, 222)), None, "reopened");
         assert_eq!(cached(&cache, &id, (10, 222)), None, "same pid, other process");
+    }
+
+    #[test]
+    fn only_missing_ids_are_looked_up_by_name() {
+        let account = |name: &str, user_id| Account { user_id, ..Account::new(name.into()) };
+        let accounts = [
+            account("Has_Id", Some(1)),
+            account("NoId", None),
+            account("noid", None),
+            account("Asked", None),
+            account("not a name", None),
+        ];
+        let known = HashMap::from([("asked".to_string(), None)]);
+        assert_eq!(unknown_names(&accounts, &known), ["noid"]);
     }
 
     #[test]
