@@ -1,6 +1,6 @@
 [package]
 name = "ram-manager"
-version = "0.4.23"
+version = "0.5.0"
 description = "Roblox Account Manager - Tauri rewrite"
 authors = ["you"]
 license = "MIT"

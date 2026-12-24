@@ -4,7 +4,8 @@ import type { AppSettings } from '../types/game';
 import './SettingsDialog.css';
 import { Modal } from './Modal';
 
-/** Sizes offered for the Roblox window; any other size is "custom". */
+/** Sizes offered for the Roblox window; any other size is "custom". Roblox opens
+    no smaller than the first one, whatever it is told. */
 const WINDOW_SIZES = ['816x638', '1024x768', '1280x720'];
 
 interface SettingsDialogProps {
@@ -170,7 +171,7 @@ export function SettingsDialog({ isOpen, onClose }: SettingsDialogProps) {
                 <select id="window_size" className="input-field" value={windowSize} onChange={handleWindowSize}>
                   <option value="off">Leave Roblox alone</option>
                   {WINDOW_SIZES.map(s => (
-                    <option key={s} value={s}>{s.replace('x', ' x ')}</option>
+                    <option key={s} value={s}>{s.replace('x', ' x ')}{s === WINDOW_SIZES[0] && ' (smallest)'}</option>
                   ))}
                   <option value="custom">Custom</option>
                 </select>
@@ -187,7 +188,7 @@ export function SettingsDialog({ isOpen, onClose }: SettingsDialogProps) {
                       className="input-field"
                       value={settings.roblox_width}
                       onChange={handleChange}
-                      min={100}
+                      min={816}
                       max={9999}
                       required
                     />
@@ -201,7 +202,7 @@ export function SettingsDialog({ isOpen, onClose }: SettingsDialogProps) {
                       className="input-field"
                       value={settings.roblox_height}
                       onChange={handleChange}
-                      min={100}
+                      min={638}
                       max={9999}
                       required
                     />
