@@ -38,7 +38,8 @@ pub enum AppError {
 
 impl From<reqwest::Error> for AppError {
     fn from(e: reqwest::Error) -> Self {
-        AppError::Http(e.to_string())
+        // Errors end up in the log, and an address can hold a private server code.
+        AppError::Http(e.without_url().to_string())
     }
 }
 

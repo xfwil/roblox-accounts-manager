@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::commands::{resolve_share, AppSettings, JoinPreset};
+use crate::commands::{resolve_redirect, AppSettings, JoinPreset};
 use crate::error::{AppError, AppResult};
 use crate::roblox::{LaunchOptions, RobloxClient};
 use crate::state::AppState;
@@ -187,20 +187,25 @@ pub async fn failure_code(state: &AppState, account: &Uuid, err: &AppError) -> &
 
 /// The game a saved preset points at. Mirrors the parsing in JoinGameBar.tsx.
 /// A job id in the preset is ignored, for the reason given on `LastJoins`.
-pub async fn preset_target(roblox: &RobloxClient, preset: &JoinPreset) -> AppResult<Option<JoinRequest>> {
-    target(roblox, parse_place_id(&preset.place_id, true), &preset.ps_link).await
+pub async fn preset_target(roblox: &RobloxClient, cookie: &str, preset: &JoinPreset) -> AppResult<Option<JoinRequest>> {
+    target(roblox, cookie, parse_place_id(&preset.place_id, true), &preset.ps_link).await
 }
 
 /// The game behind one typed value: a Place ID, or a link to a game or private server.
-pub async fn place_target(roblox: &RobloxClient, place: &str) -> AppResult<Option<JoinRequest>> {
+pub async fn place_target(roblox: &RobloxClient, cookie: &str, place: &str) -> AppResult<Option<JoinRequest>> {
     // A plain number is always the place. Long ones look like a server code too.
     if let Ok(place_id) = place.trim().parse() {
         return Ok(Some(JoinRequest { place_id, ..Default::default() }));
     }
-    target(roblox, None, place).await
+    target(roblox, cookie, None, place).await
 }
 
-async fn target(roblox: &RobloxClient, place_id: Option<u64>, link: &str) -> AppResult<Option<JoinRequest>> {
+async fn target(
+    roblox: &RobloxClient,
+    cookie: &str,
+    place_id: Option<u64>,
+    link: &str,
+) -> AppResult<Option<JoinRequest>> {
     let link = link.trim();
     let link_code = parse_link_code(link);
     if let Some(place_id) = place_id.or_else(|| parse_place_id(link, false)) {
@@ -209,8 +214,17 @@ async fn target(roblox: &RobloxClient, place_id: Option<u64>, link: &str) -> App
     if link.is_empty() || parse_job_id(link).is_some() {
         return Ok(None);
     }
-    let (place_id, code) = resolve_share(roblox, link).await?;
-    Ok(Some(JoinRequest { place_id, link_code: link_code.or(Some(code)), ..Default::default() }))
+    let found = share_target(roblox, cookie, link).await?;
+    Ok(found.map(|(place_id, code)| JoinRequest { place_id, link_code: Some(code), ..Default::default() }))
+}
+
+/// Place and server code behind a link that doesn't name its place. None: the
+/// link is invalid or expired.
+pub async fn share_target(roblox: &RobloxClient, cookie: &str, link: &str) -> AppResult<Option<(u64, String)>> {
+    match parse_link_code(link) {
+        Some(code) => Ok(roblox.share_place(cookie, &code).await?.map(|place_id| (place_id, code))),
+        None => resolve_redirect(link).await.map(Some),
+    }
 }
 
 fn to_url(input: &str) -> Option<reqwest::Url> {
@@ -312,15 +326,15 @@ mod tests {
     async fn preset_targets_that_need_no_lookup() {
         let roblox = RobloxClient::new();
         let link = "https://www.roblox.com/games/55/x?privateServerLinkCode=1234567890";
-        let got = preset_target(&roblox, &preset("", link)).await.unwrap().unwrap();
+        let got = preset_target(&roblox, "", &preset("", link)).await.unwrap().unwrap();
         assert_eq!((got.place_id, got.link_code.as_deref()), (55, Some("1234567890")));
-        let got = preset_target(&roblox, &preset("77", "")).await.unwrap().unwrap();
+        let got = preset_target(&roblox, "", &preset("77", "")).await.unwrap().unwrap();
         assert_eq!((got.place_id, got.link_code), (77, None));
         // A public server link still gives the place, without the dead job id.
-        let got = preset_target(&roblox, &preset("77", JOB)).await.unwrap().unwrap();
+        let got = preset_target(&roblox, "", &preset("77", JOB)).await.unwrap().unwrap();
         assert_eq!((got.place_id, got.job_id, got.link_code), (77, None, None));
-        assert_eq!(preset_target(&roblox, &preset("", "")).await.unwrap(), None);
-        assert_eq!(preset_target(&roblox, &preset("", JOB)).await.unwrap(), None);
+        assert_eq!(preset_target(&roblox, "", &preset("", "")).await.unwrap(), None);
+        assert_eq!(preset_target(&roblox, "", &preset("", JOB)).await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -334,7 +348,7 @@ mod tests {
             ("", None),
             (JOB, None),
         ] {
-            let got = place_target(&roblox, typed).await.unwrap();
+            let got = place_target(&roblox, "", typed).await.unwrap();
             assert_eq!(got.as_ref().map(|r| (r.place_id, r.link_code.as_deref())), want, "{typed}");
         }
     }

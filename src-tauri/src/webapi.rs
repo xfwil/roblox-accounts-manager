@@ -1,7 +1,6 @@
 //! Local Web API (127.0.0.1 only). Every request needs the token from
 //! `<app data>/api_token`, see `local_auth`.
 
-use std::net::SocketAddr;
 use std::sync::{Arc, MutexGuard};
 
 use axum::body::Bytes;
@@ -18,7 +17,7 @@ use uuid::Uuid;
 use crate::commands::{load_presets, AppSettings, JoinDataPath, SettingsPath};
 use crate::error::AppError;
 use crate::join::{self, JoinRequest, LastJoins};
-use crate::local_auth::LocalAuth;
+use crate::local_auth::{self, LocalAuth};
 use crate::models::AccountView;
 use crate::sessions;
 use crate::state::AppState;
@@ -85,17 +84,7 @@ pub async fn start_web_api(app: AppHandle, auth: Arc<LocalAuth>, port: u16) {
         .with_state(app);
     let routes = guarded(routes, auth);
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    log::info!("Web API server starting on http://{}", addr);
-
-    let listener = match tokio::net::TcpListener::bind(addr).await {
-        Ok(l) => l,
-        Err(e) => {
-            log::error!("Failed to bind Web API server on port {}: {}", port, e);
-            return;
-        }
-    };
-
+    let listener = local_auth::listen(port, "Web API").await;
     if let Err(e) = axum::serve(listener, routes).await {
         log::error!("Web API server error: {}", e);
     }
@@ -211,38 +200,42 @@ async fn join_account(
         return Err(fail(StatusCode::CONFLICT, "already_running", "Roblox is already open for this account"));
     }
 
-    let no_game = || fail(StatusCode::CONFLICT, "no_game", "No game to join yet");
-    let unresolved = |e: AppError| fail(StatusCode::BAD_GATEWAY, "launch_failed", e.to_string());
-    let (request, source) = match (body.preset_id, body.place) {
+    let no_game = || fail(StatusCode::CONFLICT, "no_game", "No game to join: none yet, or its link is invalid or expired");
+    let cookie = lock(&state)?.get_cookie(&id).map_err(internal)?;
+    let target = match (body.preset_id, body.place) {
         (Some(preset_id), _) => {
             let preset = load_presets(&app.state::<JoinDataPath>().0)
                 .into_iter()
                 .find(|p| p.id == preset_id)
                 .ok_or_else(|| fail(StatusCode::NOT_FOUND, "preset_not_found", "Preset not found"))?;
-            let target = join::preset_target(&state.roblox, &preset).await.map_err(unresolved)?;
-            (target.ok_or_else(no_game)?, "preset")
+            join::preset_target(&state.roblox, &cookie, &preset).await.map(|target| (target, "preset"))
         }
         (None, Some(place)) => {
-            let target = join::place_target(&state.roblox, &place).await.map_err(unresolved)?;
-            (target.ok_or_else(no_game)?, "place")
+            join::place_target(&state.roblox, &cookie, &place).await.map(|target| (target, "place"))
         }
         (None, None) => {
             let game = last.get(&id).ok_or_else(no_game)?;
             let request = JoinRequest { place_id: game.place_id, link_code: game.link_code, ..Default::default() };
-            (request, "last")
+            Ok((Some(request), "last"))
         }
+    };
+    let (request, source) = match target {
+        Ok((target, source)) => (target.ok_or_else(no_game)?, source),
+        Err(e) => return Err(join_failed(&state, &id, e).await),
     };
 
     let place_id = request.place_id;
     let settings = AppSettings::load(&app.state::<SettingsPath>().0);
     match join::launch(&state, &last, &settings, id, request).await {
         Ok(pid) => ok(Joined { pid, place_id, source }),
-        Err(e) => {
-            let code = join::failure_code(&state, &id, &e).await;
-            log::warn!("[{}] Join over the Web API failed ({}): {}", id, code, e);
-            Err(fail(StatusCode::BAD_GATEWAY, code, e.to_string()))
-        }
+        Err(e) => Err(join_failed(&state, &id, e).await),
     }
+}
+
+async fn join_failed(state: &AppState, id: &Uuid, e: AppError) -> ApiFailure {
+    let code = join::failure_code(state, id, &e).await;
+    log::warn!("[{}] Join over the Web API failed ({}): {}", id, code, e);
+    fail(StatusCode::BAD_GATEWAY, code, e.to_string())
 }
 
 #[cfg(test)]

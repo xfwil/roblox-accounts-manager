@@ -50,7 +50,8 @@ export async function resolvePrivateServer(
 }
 
 export async function resolveShareLink(
+  accountId: string,
   shareUrl: string,
 ): Promise<[number, string]> {
-  return invoke<[number, string]>('resolve_share_link', { shareUrl });
+  return invoke<[number, string]>('resolve_share_link', { accountId, shareUrl });
 }

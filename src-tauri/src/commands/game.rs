@@ -82,17 +82,24 @@ pub async fn get_roblox_path() -> AppResult<String> {
 }
 
 /// Resolve a Roblox share link (https://www.roblox.com/share?code=...&type=Server)
-/// to get the actual place ID and link code.
+/// to get the actual place ID and link code, asked with this account's cookie.
 /// Returns (place_id, link_code)
 #[tauri::command]
 pub async fn resolve_share_link(
+    account_id: String,
     share_url: String,
     state: State<'_, AppState>,
 ) -> AppResult<(u64, String)> {
-    resolve_share(&state.roblox, &share_url).await
+    let uuid = Uuid::parse_str(&account_id)
+        .map_err(|e| AppError::Other(format!("Invalid UUID: {}", e)))?;
+    let cookie = state.store.lock().map_err(|e| AppError::Other(format!("Lock poisoned: {}", e)))?.get_cookie(&uuid)?;
+    join::share_target(&state.roblox, &cookie, share_url.trim())
+        .await?
+        .ok_or_else(|| AppError::Other("The private server link is invalid or expired".into()))
 }
 
-pub async fn resolve_share(roblox: &RobloxClient, share_url: &str) -> AppResult<(u64, String)> {
+/// A short link without a code of its own: see where it leads.
+pub async fn resolve_redirect(share_url: &str) -> AppResult<(u64, String)> {
     // Follow the redirect to get the actual game URL
     // Roblox share links redirect to: /games/PLACEID/...?privateServerLinkCode=CODE
     let client = reqwest::Client::builder()
@@ -139,46 +146,13 @@ pub async fn resolve_share(roblox: &RobloxClient, share_url: &str) -> AppResult<
         }
     }
 
-    // Try the share API endpoint directly
-    // Extract code from the share URL
-    if let Ok(url) = reqwest::Url::parse(share_url) {
-        if let Some(code) = url.query_pairs().find(|(k, _)| k == "code").map(|(_, v)| v.to_string()) {
-            // Try the Roblox share resolution API
-            let api_resp = roblox.client()
-                .get(format!("https://apis.roblox.com/sharelinks/v1/resolve-link?code={}&type=Server", code))
-                .send()
-                .await;
-
-            if let Ok(resp) = api_resp {
-                if resp.status().is_success() {
-                    #[derive(serde::Deserialize)]
-                    #[serde(rename_all = "camelCase")]
-                    struct ShareLinkResponse {
-                        place_id: Option<u64>,
-                        link_code: Option<String>,
-                        private_server_link_code: Option<String>,
-                    }
-
-                    if let Ok(data) = resp.json::<ShareLinkResponse>().await {
-                        if let Some(place_id) = data.place_id {
-                            let link = data.private_server_link_code
-                                .or(data.link_code)
-                                .unwrap_or(code);
-                            return Ok((place_id, link));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     Err(AppError::Other("Could not resolve share link. Make sure the URL is a valid Roblox private server link.".into()))
 }
 
 /// Parse a Roblox game URL to extract place_id and link_code
 fn parse_game_url(url: &str) -> AppResult<(u64, String)> {
     let parsed = reqwest::Url::parse(url)
-        .map_err(|_| AppError::Other(format!("Invalid URL: {}", url)))?;
+        .map_err(|_| AppError::Other("Invalid URL".into()))?;
 
     // Extract place ID from /games/PLACEID/...
     let path = parsed.path();

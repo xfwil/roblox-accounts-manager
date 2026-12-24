@@ -4,7 +4,9 @@
 //! this PC can reach a localhost port. So every request must carry a token that
 //! only someone who can read this user's app data folder knows.
 
+use std::net::SocketAddr;
 use std::path::Path;
+use std::time::Duration;
 
 use axum::http::{header, HeaderMap};
 
@@ -64,9 +66,55 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
+/// Open `port` for this PC only. When it is taken this waits for it: a Roblox
+/// opened by an older RAM keeps the port until that Roblox is closed.
+pub async fn listen(port: u16, name: &str) -> tokio::net::TcpListener {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut told = false;
+    loop {
+        match open(addr) {
+            Ok(listener) => {
+                log::info!("{} listening on {}", name, addr);
+                return listener;
+            }
+            Err(e) if !told => {
+                log::error!("{} can't use port {} yet, trying until it is free: {}", name, port, e);
+                told = true;
+            }
+            Err(_) => {}
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+/// Opened by std, not by tokio: every program RAM starts would get a share of
+/// tokio's socket, and keep the port busy after RAM itself is gone.
+fn open(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
+    let listener = std::net::TcpListener::bind(addr)?;
+    listener.set_nonblocking(true)?;
+    tokio::net::TcpListener::from_std(listener)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_program_we_started_does_not_keep_the_port() {
+        let first = open(([127, 0, 0, 1], 0).into()).unwrap();
+        let addr = first.local_addr().unwrap();
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        drop(first);
+        let again = open(addr);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        again.unwrap();
+    }
 
     fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
         pairs.iter().map(|(k, v)| (k.parse().unwrap(), v.parse().unwrap())).collect()

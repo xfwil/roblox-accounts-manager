@@ -262,7 +262,7 @@ export function JoinGameBar({ selectedAccountIds }: JoinGameBarProps) {
       if (!placeId && psLinkInput.trim() && !jobId) {
         try {
           updateStatus({ type: 'info', message: 'Resolving share link...' });
-          const [resolvedPlaceId, resolvedCode] = await resolveShareLink(psLinkInput.trim());
+          const [resolvedPlaceId, resolvedCode] = await resolveShareLink(selectedAccountIds[0], psLinkInput.trim());
           placeId = resolvedPlaceId;
           if (!linkCode) linkCode = resolvedCode;
           updateStatus(null);

@@ -12,6 +12,72 @@ use super::RobloxClient;
 static ACCESS_CODE_CACHE: std::sync::LazyLock<Mutex<HashMap<(u64, String), (String, Option<String>)>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// The place behind a share code. It never changes, and many accounts can be
+/// sent to the same server.
+static SHARED_PLACES: std::sync::LazyLock<Mutex<HashMap<String, u64>>> = std::sync::LazyLock::new(Default::default);
+
+/// Start a program that shares nothing with this one. `Command` hands on open
+/// connections, and Roblox would keep them long after RAM is closed. Returns the PID.
+#[cfg(windows)]
+fn start_alone(exe: &std::path::Path, args: &[&str]) -> std::io::Result<u32> {
+    use std::io::{Error, ErrorKind};
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW};
+
+    // Tickets and addresses never need quoting; anything that does isn't one.
+    if args.iter().any(|a| a.is_empty() || a.contains(|c: char| c.is_whitespace() || c == '"')) {
+        return Err(Error::new(ErrorKind::InvalidInput, "unexpected character in a launch argument"));
+    }
+    let program: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let mut line = std::ffi::OsString::from("\"");
+    line.push(exe);
+    line.push("\" ");
+    line.push(args.join(" "));
+    let mut line: Vec<u16> = line.encode_wide().chain([0]).collect();
+    let startup = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let mut started = PROCESS_INFORMATION::default();
+    // SAFETY: both strings end in a zero, and every pointer outlives the call.
+    let ok = unsafe {
+        CreateProcessW(
+            program.as_ptr(),
+            line.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0, // inherit nothing
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+            &startup,
+            &mut started,
+        )
+    };
+    if ok == 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: both handles are ours, and used nowhere else.
+    unsafe {
+        CloseHandle(started.hThread);
+        CloseHandle(started.hProcess);
+    }
+    Ok(started.dwProcessId)
+}
+
+/// What the sharelinks API says about a private server link. More than one shape
+/// is read: Roblox may change it.
+fn invite_data(json: &serde_json::Value) -> Option<&serde_json::Value> {
+    ["privateServerInviteData", "linkData", "data"].iter().filter_map(|key| json.get(key)).find(|d| !d.is_null())
+}
+
+fn invited_place(json: &serde_json::Value) -> Option<u64> {
+    let invite = invite_data(json)?;
+    if matches!(invite.get("status").and_then(|s| s.as_str()), Some("Invalid" | "Expired")) {
+        return None;
+    }
+    let place = invite.get("placeId")?;
+    place.as_u64().or_else(|| place.as_str()?.parse().ok()).filter(|&id| id > 0)
+}
+
 /// Roblox game launch options
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct LaunchOptions {
@@ -241,7 +307,11 @@ impl RobloxClient {
             )
         };
 
-        log::info!("PlaceLauncher URL: {}", launcher_url);
+        log::info!(
+            "Launching place {} ({})",
+            options.place_id,
+            if options.access_code.is_some() { "private server" } else { "public" }
+        );
 
         // URL-encode the launcher URL
         let encoded_url = launcher_url
@@ -302,18 +372,10 @@ impl RobloxClient {
             match live_exe.map(Ok).unwrap_or_else(Self::get_roblox_path) {
                 Ok(roblox_path) => {
                     log::info!("Found Roblox at: {:?}", roblox_path);
-                    let child = Command::new(&roblox_path)
-                        .arg("--app")
-                        .arg("-t")
-                        .arg(auth_ticket)
-                        .arg("-j")
-                        .arg(&launcher_url)
-                        .spawn();
-
-                    match child {
-                        Ok(child) => {
-                            log::info!("Launched Roblox (PID: {}) for place {}", child.id(), options.place_id);
-                            return Ok(child.id());
+                    match start_alone(&roblox_path, &["--app", "-t", auth_ticket, "-j", &launcher_url]) {
+                        Ok(pid) => {
+                            log::info!("Launched Roblox (PID: {}) for place {}", pid, options.place_id);
+                            return Ok(pid);
                         }
                         Err(e) => log::warn!("Direct exe spawn failed: {}, falling back to protocol handler", e),
                     }
@@ -385,7 +447,7 @@ impl RobloxClient {
 
         // If it's already a UUID, it IS the access code
         if is_uuid {
-            log::info!("link_code is already a UUID access code: {}", link_code);
+            log::info!("link_code is already a UUID access code");
             let result = (link_code.to_string(), None);
             if let Ok(mut cache) = ACCESS_CODE_CACHE.lock() {
                 cache.insert(cache_key, result.clone());
@@ -394,8 +456,8 @@ impl RobloxClient {
         }
 
         log::info!(
-            "Resolving access code: place_id={}, link_code={}, type={}",
-            place_id, link_code,
+            "Resolving access code: place_id={}, type={}",
+            place_id,
             if is_private_server_link_code { "privateServerLinkCode" } else { "shareCode" }
         );
 
@@ -445,7 +507,7 @@ impl RobloxClient {
                 cookie_header, &csrf,
             ).await {
                 Ok(code) => {
-                    log::info!("Resolved via HTML (www): {}", code);
+                    log::info!("Resolved via HTML (www)");
                     let result = (code, nlc);
                     if let Ok(mut cache) = ACCESS_CODE_CACHE.lock() {
                         cache.insert(cache_key.clone(), result.clone());
@@ -461,7 +523,7 @@ impl RobloxClient {
                 cookie_header, &csrf,
             ).await {
                 Ok(code) => {
-                    log::info!("Resolved via HTML (web): {}", code);
+                    log::info!("Resolved via HTML (web)");
                     let result = (code, nlc);
                     if let Ok(mut cache) = ACCESS_CODE_CACHE.lock() {
                         cache.insert(cache_key.clone(), result.clone());
@@ -474,7 +536,7 @@ impl RobloxClient {
             // Method 3: Try sharelinks API as fallback (may work if Roblox maps old codes)
             match self.resolve_via_sharelinks_api(cookie_header, &csrf, place_id, link_code).await {
                 Ok(code) => {
-                    log::info!("Resolved via sharelinks API (fallback): {}", code);
+                    log::info!("Resolved via sharelinks API (fallback)");
                     let result = (code, nlc);
                     if let Ok(mut cache) = ACCESS_CODE_CACHE.lock() {
                         cache.insert(cache_key.clone(), result.clone());
@@ -531,7 +593,7 @@ impl RobloxClient {
 
             match self.resolve_via_sharelinks_api_with_status(cookie_header, &csrf, place_id, link_code).await {
                 Ok((access_code, numeric_lc)) => {
-                    log::info!("Resolved share code via sharelinks API (attempt {}): ac={}, nlc={:?}", attempt + 1, access_code, numeric_lc);
+                    log::info!("Resolved share code via sharelinks API (attempt {})", attempt + 1);
                     let result = (access_code, numeric_lc);
                     if let Ok(mut cache) = ACCESS_CODE_CACHE.lock() {
                         cache.insert(cache_key.clone(), result.clone());
@@ -578,16 +640,48 @@ impl RobloxClient {
         }
     }
 
-    /// Sharelinks API resolution with retryable error indication.
+    /// The place a private server share code (`share?code=...`) belongs to. The
+    /// link itself doesn't say, and Roblox only tells an account that is logged in.
+    /// None: the link is invalid or expired.
+    pub async fn share_place(&self, cookie: &str, code: &str) -> AppResult<Option<u64>> {
+        if let Some(place_id) = SHARED_PLACES.lock().ok().and_then(|known| known.get(code).copied()) {
+            return Ok(Some(place_id));
+        }
+        let cookie_header = format!(".ROBLOSECURITY={}", cookie.trim_start_matches(".ROBLOSECURITY="));
+        let mut last_error = String::new();
+        for attempt in 0..3 {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_secs(attempt)).await;
+            }
+            let csrf = self.get_csrf_token(cookie).await?;
+            match self.ask_sharelinks(&cookie_header, &csrf, code).await {
+                Ok((json, _)) => {
+                    let place_id = invited_place(&json);
+                    if let (Some(place_id), Ok(mut known)) = (place_id, SHARED_PLACES.lock()) {
+                        known.insert(code.to_string(), place_id);
+                    }
+                    return Ok(place_id);
+                }
+                Err((e, retryable)) => {
+                    last_error = e;
+                    if !retryable {
+                        break;
+                    }
+                }
+            }
+        }
+        Err(AppError::RobloxApi(format!("Could not look up the private server link: {}", last_error)))
+    }
+
+    /// Ask Roblox about a share code. Returns the answer and the CSRF token that
+    /// worked, or Err((message, is_retryable)).
     /// Retries once inline on CSRF 403 (token from response header).
-    /// Returns Ok((access_code, Option<numeric_link_code>)) or Err((message, is_retryable)).
-    async fn resolve_via_sharelinks_api_with_status(
+    async fn ask_sharelinks(
         &self,
         cookie_header: &str,
         csrf: &str,
-        place_id: u64,
         link_code: &str,
-    ) -> Result<(String, Option<String>), (String, bool)> {
+    ) -> Result<(serde_json::Value, String), (String, bool)> {
         let mut token = csrf.to_string();
         for attempt in 0..2 {
             let resp = self
@@ -614,7 +708,7 @@ impl RobloxClient {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
             let body = resp.text().await.unwrap_or_default();
-            log::info!("Sharelinks API (attempt {}): status={}, body={}", attempt + 1, status, &body[..body.floor_char_boundary(500)]);
+            log::info!("Sharelinks API (attempt {}): status={}", attempt + 1, status);
 
             if status.as_u16() == 403 && attempt == 0 {
                 if let Some(fresh) = new_csrf {
@@ -642,81 +736,89 @@ impl RobloxClient {
                 return Err((format!("Unexpected status {}: {}", status, &body[..body.floor_char_boundary(200)]), true));
             }
 
-            let json: serde_json::Value = serde_json::from_str(&body)
-                .map_err(|_| (format!("Invalid JSON response: {}", &body[..body.floor_char_boundary(200)]), false))?;
-
-            // Try multiple response shapes — Roblox may change the structure
-            let invite_data = json.get("privateServerInviteData")
-                .or_else(|| json.get("linkData"))
-                .or_else(|| json.get("data"));
-
-            let invite_data = match invite_data {
-                Some(d) => d,
-                None => {
-                    if let Some(ac) = json.get("accessCode").and_then(|v| v.as_str()) {
-                        return Ok((ac.to_string(), None));
-                    }
-                    if let Some(lc) = json.get("linkCode").and_then(|v| v.as_str()) {
-                        if lc.len() == 36 && lc.chars().filter(|&c| c == '-').count() == 4 {
-                            return Ok((lc.to_string(), None));
-                        }
-                    }
-                    return Err((format!("No invite data in response: {}", &body[..body.floor_char_boundary(300)]), false));
-                }
-            };
-
-            if let Some(ac) = invite_data.get("accessCode").and_then(|v| v.as_str()) {
-                let nlc = invite_data.get("linkCode").and_then(|v| {
-                    v.as_str().map(|s| s.to_string())
-                        .or_else(|| v.as_u64().map(|n| n.to_string()))
-                }).filter(|s| s.chars().all(|c| c.is_ascii_digit()));
-                return Ok((ac.to_string(), nlc));
-            }
-
-            if let Some(lc) = invite_data.get("linkCode").and_then(|v| {
-                v.as_str().map(|s| s.to_string())
-                    .or_else(|| v.as_u64().map(|n| n.to_string()))
-                    .or_else(|| v.as_i64().map(|n| n.to_string()))
-            }) {
-                if lc.len() == 36 && lc.chars().filter(|&c| c == '-').count() == 4 {
-                    log::info!("Sharelinks returned linkCode as UUID accessCode: {}", lc);
-                    return Ok((lc, None));
-                }
-                if !lc.is_empty() {
-                    log::info!("Sharelinks returned numeric linkCode={}, resolving via HTML parsing", lc);
-                    let numeric_lc = Some(lc.clone());
-                    let resolved_place_id = invite_data.get("placeId")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(place_id);
-
-                    if let Ok(access_code) = self.parse_access_code_from_page(
-                        &format!("https://www.roblox.com/games/{}?privateServerLinkCode={}", resolved_place_id, lc),
-                        cookie_header, &token,
-                    ).await {
-                        log::info!("Resolved accessCode via HTML from sharelinks linkCode: {}", access_code);
-                        return Ok((access_code, numeric_lc));
-                    }
-                    if let Ok(access_code) = self.parse_access_code_from_page(
-                        &format!("https://web.roblox.com/games/{}?privateServerLinkCode={}", resolved_place_id, lc),
-                        cookie_header, &token,
-                    ).await {
-                        log::info!("Resolved accessCode via HTML (web) from sharelinks linkCode: {}", access_code);
-                        return Ok((access_code, numeric_lc));
-                    }
-                    log::warn!("HTML parsing failed for sharelinks linkCode={}", lc);
-                }
-            }
-
-            let ps_id = invite_data.get("privateServerId")
-                .and_then(|v| v.as_u64())
-                .ok_or_else(|| ("No privateServerId, accessCode, or linkCode in sharelinks response".to_string(), false))?;
-
-            return self.resolve_access_code_by_server_id(cookie_header, &token, place_id, ps_id)
-                .await
-                .map(|ac| (ac, None))
-                .map_err(|e| (format!("Failed to resolve by server ID: {}", e), true));
+            return serde_json::from_str(&body)
+                .map(|json| (json, token))
+                .map_err(|_| ("Invalid JSON response".to_string(), false));
         }
         Err(("Sharelinks: CSRF token rejected after retry".into(), true))
+    }
+
+    /// Sharelinks API resolution with retryable error indication.
+    /// Returns Ok((access_code, Option<numeric_link_code>)) or Err((message, is_retryable)).
+    async fn resolve_via_sharelinks_api_with_status(
+        &self,
+        cookie_header: &str,
+        csrf: &str,
+        place_id: u64,
+        link_code: &str,
+    ) -> Result<(String, Option<String>), (String, bool)> {
+        let (json, token) = self.ask_sharelinks(cookie_header, csrf, link_code).await?;
+
+        let invite_data = match invite_data(&json) {
+            Some(d) => d,
+            None => {
+                if let Some(ac) = json.get("accessCode").and_then(|v| v.as_str()) {
+                    return Ok((ac.to_string(), None));
+                }
+                if let Some(lc) = json.get("linkCode").and_then(|v| v.as_str()) {
+                    if lc.len() == 36 && lc.chars().filter(|&c| c == '-').count() == 4 {
+                        return Ok((lc.to_string(), None));
+                    }
+                }
+                return Err(("No invite data in response".into(), false));
+            }
+        };
+
+        if let Some(ac) = invite_data.get("accessCode").and_then(|v| v.as_str()) {
+            let nlc = invite_data.get("linkCode").and_then(|v| {
+                v.as_str().map(|s| s.to_string())
+                    .or_else(|| v.as_u64().map(|n| n.to_string()))
+            }).filter(|s| s.chars().all(|c| c.is_ascii_digit()));
+            return Ok((ac.to_string(), nlc));
+        }
+
+        if let Some(lc) = invite_data.get("linkCode").and_then(|v| {
+            v.as_str().map(|s| s.to_string())
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+                .or_else(|| v.as_i64().map(|n| n.to_string()))
+        }) {
+            if lc.len() == 36 && lc.chars().filter(|&c| c == '-').count() == 4 {
+                log::info!("Sharelinks returned linkCode as UUID accessCode");
+                return Ok((lc, None));
+            }
+            if !lc.is_empty() {
+                log::info!("Sharelinks returned a numeric linkCode, resolving via HTML parsing");
+                let numeric_lc = Some(lc.clone());
+                let resolved_place_id = invite_data.get("placeId")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(place_id);
+
+                if let Ok(access_code) = self.parse_access_code_from_page(
+                    &format!("https://www.roblox.com/games/{}?privateServerLinkCode={}", resolved_place_id, lc),
+                    cookie_header, &token,
+                ).await {
+                    log::info!("Resolved accessCode via HTML from sharelinks linkCode");
+                    return Ok((access_code, numeric_lc));
+                }
+                if let Ok(access_code) = self.parse_access_code_from_page(
+                    &format!("https://web.roblox.com/games/{}?privateServerLinkCode={}", resolved_place_id, lc),
+                    cookie_header, &token,
+                ).await {
+                    log::info!("Resolved accessCode via HTML (web) from sharelinks linkCode");
+                    return Ok((access_code, numeric_lc));
+                }
+                log::warn!("HTML parsing failed for sharelinks linkCode");
+            }
+        }
+
+        let ps_id = invite_data.get("privateServerId")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| ("No privateServerId, accessCode, or linkCode in sharelinks response".to_string(), false))?;
+
+        self.resolve_access_code_by_server_id(cookie_header, &token, place_id, ps_id)
+            .await
+            .map(|ac| (ac, None))
+            .map_err(|e| (format!("Failed to resolve by server ID: {}", e), true))
     }
 
     /// Fetch accessCode for a private server by its privateServerId.
@@ -847,5 +949,39 @@ impl RobloxClient {
                 "Roblox launching is only supported on Windows".into(),
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn programs_start_with_the_arguments_as_given() {
+        let out = std::env::temp_dir().join(format!("ram-start-{}", std::process::id()));
+        let cmd = std::path::PathBuf::from(std::env::var("COMSPEC").unwrap());
+        let echo = format!("/c,echo,placeId=5^&x=%2F>{}", out.display());
+        assert!(start_alone(&cmd, &[&echo]).unwrap() > 0);
+        let mut text = String::new();
+        for _ in 0..50 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            text = std::fs::read_to_string(&out).unwrap_or_default();
+            if !text.is_empty() { break; }
+        }
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(text.trim(), "placeId=5&x=%2F");
+        assert!(start_alone(&cmd, &["two words"]).is_err());
+        assert!(start_alone(std::path::Path::new("Z:/no such.exe"), &["x"]).is_err());
+    }
+
+    #[test]
+    fn the_place_of_a_private_server_link() {
+        let place = |text: &str| invited_place(&serde_json::from_str(text).unwrap());
+        let valid = r#"{"experienceInviteData":null,"privateServerInviteData":{"status":"Valid","universeId":7,"privateServerId":8,"linkCode":"123","placeId":9}}"#;
+        assert_eq!(place(valid), Some(9));
+        assert_eq!(place(r#"{"privateServerInviteData":{"status":"Expired","placeId":9}}"#), None);
+        assert_eq!(place(r#"{"privateServerInviteData":{"status":"Invalid","placeId":0}}"#), None);
+        assert_eq!(place(r#"{"privateServerInviteData":null}"#), None);
     }
 }

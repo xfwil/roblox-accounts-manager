@@ -1,4 +1,3 @@
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use futures_util::{SinkExt, StreamExt};
@@ -8,7 +7,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::local_auth::LocalAuth;
+use crate::local_auth::{self, LocalAuth};
 use crate::storage::AccountStore;
 
 /// Nexus message types
@@ -52,16 +51,7 @@ pub struct NexusAccount {
 
 /// Run the Nexus WebSocket server
 pub async fn start_nexus(store: Arc<Mutex<AccountStore>>, auth: Arc<LocalAuth>, port: u16) {
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let listener = match TcpListener::bind(addr).await {
-        Ok(l) => l,
-        Err(e) => {
-            log::error!("Failed to bind Nexus WebSocket on port {}: {}", port, e);
-            return;
-        }
-    };
-    log::info!("Nexus WebSocket server listening on ws://{}", addr);
-    serve(listener, store, auth).await;
+    serve(local_auth::listen(port, "Nexus WebSocket").await, store, auth).await;
 }
 
 async fn serve(listener: TcpListener, store: Arc<Mutex<AccountStore>>, auth: Arc<LocalAuth>) {
