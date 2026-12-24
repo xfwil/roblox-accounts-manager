@@ -1,7 +1,7 @@
 # RAM — Roblox Account Manager
 
 <p align="center">
-  <img src="src-tauri/app-icon.png" alt="RAM" width="128" />
+  <img src="design/export/ram-banner.png" alt="RAM: all your Roblox accounts, open at the same time" width="100%" />
 </p>
 
 <p align="center">
