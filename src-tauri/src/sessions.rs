@@ -63,6 +63,10 @@ impl Client {
     fn rank(&self) -> (bool, u64) {
         (self.has_window, self.started_ms)
     }
+
+    fn key(&self) -> ClientKey {
+        (self.pid, self.started_ms)
+    }
 }
 
 #[derive(Serialize)]
@@ -136,10 +140,9 @@ pub async fn snapshot(app: &AppHandle) -> AppResult<Sessions> {
     let accounts = state.store.lock().map_err(|_| AppError::Other("Lock poisoned".into()))?.list_accounts();
     let (mut clients, unmatched_pids) = running(&accounts).await?;
 
-    let to_check: Vec<(Uuid, u64)> = accounts
+    let to_check: Vec<(Uuid, u64, ClientKey)> = accounts
         .iter()
-        .filter(|a| clients.contains_key(&a.id))
-        .filter_map(|a| Some((a.id, a.user_id?)))
+        .filter_map(|a| Some((a.id, a.user_id?, clients.get(&a.id)?.key())))
         .collect();
     let presence = check_presence(app, to_check).await;
 
@@ -170,18 +173,29 @@ pub async fn snapshot(app: &AppHandle) -> AppResult<Sessions> {
 
 // ───────────────────────────── presence ─────────────────────────────
 
-static CACHE: LazyLock<Mutex<HashMap<Uuid, (Presence, Instant)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Which process an answer was about: a reopened account must not inherit the
+/// "in game" of the client that just crashed.
+type ClientKey = (u32, u64);
+type Cache = HashMap<Uuid, (ClientKey, Presence, Instant)>;
 
-async fn check_presence(app: &AppHandle, accounts: Vec<(Uuid, u64)>) -> HashMap<Uuid, Presence> {
+static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cached(cache: &Cache, id: &Uuid, client: ClientKey) -> Option<Presence> {
+    let (about, presence, _) = cache.get(id)?;
+    (*about == client).then_some(*presence)
+}
+
+async fn check_presence(app: &AppHandle, accounts: Vec<(Uuid, u64, ClientKey)>) -> HashMap<Uuid, Presence> {
     let mut known: HashMap<Uuid, Presence> = HashMap::new();
     let mut stale = Vec::new();
+    let clients: HashMap<Uuid, ClientKey> = accounts.iter().map(|(id, _, client)| (*id, *client)).collect();
     {
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        cache.retain(|_, (_, at)| at.elapsed() < PRESENCE_TTL);
-        for (id, user) in accounts {
-            match cache.get(&id) {
-                Some((p, _)) => {
-                    known.insert(id, *p);
+        cache.retain(|_, (_, _, at)| at.elapsed() < PRESENCE_TTL);
+        for (id, user, client) in accounts {
+            match cached(&cache, &id, client) {
+                Some(p) => {
+                    known.insert(id, p);
                 }
                 None => stale.push((id, user)),
             }
@@ -196,7 +210,7 @@ async fn check_presence(app: &AppHandle, accounts: Vec<(Uuid, u64)>) -> HashMap<
     for (id, p) in fresh {
         // "Unknown" is asked again next time instead of being remembered.
         if p != Presence::Unknown {
-            cache.insert(id, (p, Instant::now()));
+            cache.insert(id, (clients[&id], p, Instant::now()));
         }
         known.insert(id, p);
     }
@@ -265,6 +279,15 @@ async fn ask(app: &AppHandle, account: &Uuid, users: &[u64]) -> AppResult<HashMa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_client_does_not_inherit_the_old_answer() {
+        let id = Uuid::new_v4();
+        let cache = Cache::from([(id, ((10, 111), Presence::InGame, Instant::now()))]);
+        assert_eq!(cached(&cache, &id, (10, 111)), Some(Presence::InGame));
+        assert_eq!(cached(&cache, &id, (20, 222)), None, "reopened");
+        assert_eq!(cached(&cache, &id, (10, 222)), None, "same pid, other process");
+    }
 
     #[test]
     fn presence_names_are_the_api_contract() {
