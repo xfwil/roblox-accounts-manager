@@ -64,6 +64,7 @@ export interface AppSettings {
   nexus_port: number;
   theme: string;
   auto_refresh_minutes: number;
+  close_to_tray: boolean;
 }
 
 // Presence types

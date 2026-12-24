@@ -37,7 +37,7 @@ use windows::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE,
     DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
 };
-use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows::Win32::System::ProcessStatus::{K32EnumProcesses, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_ACCESS_RIGHTS,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -289,104 +289,102 @@ fn user_id_from_logs(created_ms: u64) -> Option<u64> {
     USERID.captures_iter(&text).last()?.get(1)?.as_str().parse().ok()
 }
 
-/// Scan for running Roblox clients and map them to accounts. `accounts_by_user`
-/// maps Roblox user ids to RAM account ids (for the log fallback); pass an
-/// empty map when only the windows matter.
-pub fn scan(accounts_by_user: &HashMap<u64, String>) -> Vec<LiveInstance> {
+/// Largest visible window of each process that has one.
+fn main_windows() -> HashMap<u32, Candidate> {
     let mut cands: Vec<Candidate> = Vec::new();
     unsafe {
         let _ = EnumWindows(Some(enum_proc), LPARAM(&mut cands as *mut _ as isize));
     }
-
-    // Largest visible window per Roblox process.
-    let mut exe_cache: HashMap<u32, bool> = HashMap::new();
     let mut best: HashMap<u32, Candidate> = HashMap::new();
-    for c in cands {
-        let is_roblox = *exe_cache.entry(c.pid).or_insert_with(|| {
-            open_process(c.pid, PROCESS_QUERY_LIMITED_INFORMATION)
-                .and_then(|p| image_path(&p))
-                .map(|path| path.to_ascii_lowercase().ends_with("\\robloxplayerbeta.exe"))
-                .unwrap_or(false)
-        });
-        if !is_roblox || c.area < 100 * 100 {
-            continue;
-        }
-        match best.get(&c.pid) {
-            Some(b) if b.area >= c.area => {}
-            _ => {
-                best.insert(c.pid, c);
-            }
+    for c in cands.into_iter().filter(|c| c.area >= 100 * 100) {
+        if best.get(&c.pid).is_none_or(|b| b.area < c.area) {
+            best.insert(c.pid, c);
         }
     }
+    best
+}
 
+struct ClientProc {
+    pid: u32,
+    proc: Proc,
+    created: u64,
+}
+
+/// Every running Roblox client, oldest first, with or without a window.
+fn client_procs() -> Vec<ClientProc> {
+    let mut pids = vec![0u32; 4096];
+    let mut bytes = 0u32;
+    let size = (pids.len() * std::mem::size_of::<u32>()) as u32;
+    if !unsafe { K32EnumProcesses(pids.as_mut_ptr(), size, &mut bytes) }.as_bool() {
+        return Vec::new();
+    }
+    pids.truncate(bytes as usize / std::mem::size_of::<u32>());
+    let mut procs: Vec<ClientProc> = pids
+        .into_iter()
+        .filter_map(|pid| {
+            let proc = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+            if !image_path(&proc)?.to_ascii_lowercase().ends_with("\\robloxplayerbeta.exe") {
+                return None;
+            }
+            let created = creation_ms(&proc);
+            Some(ClientProc { pid, proc, created })
+        })
+        .collect();
+    // Oldest first, so launch-time matching pairs launches and clients in order.
+    procs.sort_by_key(|p| p.created);
+    procs
+}
+
+/// Work out which account each client belongs to. Clients without a window are
+/// only matched on hard evidence: launch time and logs could pick a stray
+/// background process instead of the real client.
+fn identify(
+    procs: &[ClientProc],
+    windows: &HashMap<u32, Candidate>,
+    accounts_by_user: &HashMap<u64, String>,
+) -> HashMap<u32, String> {
     let now = now_ms();
     let mut reg = REGISTRY.lock().unwrap();
     let mut pending = PENDING.lock().unwrap();
     pending.retain(|p| now.saturating_sub(p.at_ms) < PENDING_TTL_MS);
     let mut dirty = false;
     let mut live_keys: HashSet<String> = HashSet::new();
+    let mut found: HashMap<u32, String> = HashMap::new();
 
-    let mut list: Vec<LiveInstance> = Vec::new();
-    // Oldest first, so launch-time matching pairs launches and clients in order.
-    let mut procs: Vec<(Candidate, Proc, u64)> = best
-        .into_values()
-        .filter_map(|c| {
-            let p = open_process(c.pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
-            let created = creation_ms(&p);
-            Some((c, p, created))
-        })
-        .collect();
-    procs.sort_by_key(|(_, _, created)| *created);
-
-    for (c, p, created) in procs {
-        let key = format!("{}:{}", c.pid, created);
+    for ClientProc { pid, proc, created } in procs {
+        let (pid, created) = (*pid, *created);
+        let key = format!("{}:{}", pid, created);
         live_keys.insert(key.clone());
 
         let mut account = reg.procs.get(&key).cloned();
         if account.is_none() {
-            account = command_line(&p)
+            account = command_line(proc)
                 .and_then(|cmd| tracker_from_cmdline(&cmd))
                 .and_then(|t| reg.trackers.get(&t).map(|(a, _)| a.clone()));
         }
         if account.is_none() {
-            if let Some(i) = pending.iter().position(|x| x.pid == c.pid) {
-                account = Some(pending[i].account_id.clone());
-            }
+            account = pending.iter().find(|x| x.pid == pid).map(|x| x.account_id.clone());
         }
-        if account.is_none() {
+        if account.is_none() && windows.contains_key(&pid) {
             // Client started within [launch - 3s, launch + 2min] of a pending launch.
-            if let Some(i) = pending
+            account = pending
                 .iter()
-                .enumerate()
-                .filter(|(_, x)| created + 3_000 >= x.at_ms && created <= x.at_ms + PENDING_TTL_MS)
-                .min_by_key(|(_, x)| x.at_ms)
-                .map(|(i, _)| i)
-            {
-                account = Some(pending[i].account_id.clone());
+                .filter(|x| created + 3_000 >= x.at_ms && created <= x.at_ms + PENDING_TTL_MS)
+                .min_by_key(|x| x.at_ms)
+                .map(|x| x.account_id.clone());
+            if account.is_none() && !accounts_by_user.is_empty() {
+                account = user_id_from_logs(created).and_then(|uid| accounts_by_user.get(&uid).cloned());
             }
         }
-        if account.is_none() && !accounts_by_user.is_empty() {
-            account = user_id_from_logs(created).and_then(|uid| accounts_by_user.get(&uid).cloned());
-        }
-        if let Some(ref a) = account {
-            pending.retain(|x| &x.account_id != a);
-            if reg.procs.get(&key) != Some(a) {
+        if let Some(a) = account {
+            // An older client of the same account doesn't settle a newer launch.
+            pending.retain(|x| x.account_id != a || created + 3_000 < x.at_ms);
+            if reg.procs.get(&key) != Some(&a) {
                 reg.procs.insert(key, a.clone());
                 dirty = true;
             }
+            found.insert(pid, a);
         }
-
-        let (client_w, client_h) = client_size(c.hwnd);
-        list.push(LiveInstance {
-            pid: c.pid,
-            hwnd: c.hwnd.0 as isize as i64,
-            account_id: account,
-            mem_mb: working_set_bytes(&p) / (1024 * 1024),
-            minimized: unsafe { IsIconic(c.hwnd).as_bool() },
-            started_ms: created,
-            client_w,
-            client_h,
-        });
     }
 
     let before = reg.procs.len();
@@ -394,7 +392,58 @@ pub fn scan(accounts_by_user: &HashMap<u64, String>) -> Vec<LiveInstance> {
     if dirty || reg.procs.len() != before {
         save(&reg);
     }
-    list
+    found
+}
+
+/// Scan for running Roblox windows and map them to accounts. `accounts_by_user`
+/// maps Roblox user ids to RAM account ids (for the log fallback); pass an
+/// empty map when only the windows matter.
+pub fn scan(accounts_by_user: &HashMap<u64, String>) -> Vec<LiveInstance> {
+    let mut windows = main_windows();
+    let procs = client_procs();
+    let mut accounts = identify(&procs, &windows, accounts_by_user);
+    procs
+        .into_iter()
+        .filter_map(|p| {
+            let c = windows.remove(&p.pid)?;
+            let (client_w, client_h) = client_size(c.hwnd);
+            Some(LiveInstance {
+                pid: p.pid,
+                hwnd: c.hwnd.0 as isize as i64,
+                account_id: accounts.remove(&p.pid),
+                mem_mb: working_set_bytes(&p.proc) / (1024 * 1024),
+                minimized: unsafe { IsIconic(c.hwnd).as_bool() },
+                started_ms: p.created,
+                client_w,
+                client_h,
+            })
+        })
+        .collect()
+}
+
+pub struct RunningClient {
+    pub pid: u32,
+    pub account_id: Option<String>,
+    pub has_window: bool,
+    pub mem_mb: u64,
+    pub started_ms: u64,
+}
+
+/// Every Roblox client, including ones that have no window (yet, or any more).
+pub fn clients(accounts_by_user: &HashMap<u64, String>) -> Vec<RunningClient> {
+    let windows = main_windows();
+    let procs = client_procs();
+    let mut accounts = identify(&procs, &windows, accounts_by_user);
+    procs
+        .into_iter()
+        .map(|p| RunningClient {
+            pid: p.pid,
+            account_id: accounts.remove(&p.pid),
+            has_window: windows.contains_key(&p.pid),
+            mem_mb: working_set_bytes(&p.proc) / (1024 * 1024),
+            started_ms: p.created,
+        })
+        .collect()
 }
 
 // ───────────────────────────── DWM thumbnails ─────────────────────────────

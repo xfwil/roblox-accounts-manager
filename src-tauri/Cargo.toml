@@ -68,6 +68,7 @@ regex-lite = "0.1"
 
 # base64 — bulk-login window thumbnails + proxy Basic-auth header
 base64 = "0.22"
+tauri-plugin-single-instance = "2"
 
 # Windows API (multi-Roblox mutex, bulk-login thumbnails, live monitor wall)
 [target.'cfg(windows)'.dependencies]

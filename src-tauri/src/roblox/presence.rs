@@ -80,10 +80,21 @@ impl RobloxClient {
                 .send()
                 .await?;
 
-            if !resp.status().is_success() {
+            let status = resp.status();
+            if status == 401 {
+                return Err(AppError::InvalidCookie("Cookie is invalid or expired".into()));
+            }
+            if status == 403 {
+                let body = resp.text().await.unwrap_or_default();
+                if body.contains("moderated") {
+                    return Err(AppError::Moderated("User is moderated".into()));
+                }
+                return Err(AppError::RobloxApi(format!("Failed to get user presences: {}", status)));
+            }
+            if !status.is_success() {
                 return Err(AppError::RobloxApi(format!(
                     "Failed to get user presences: {}",
-                    resp.status()
+                    status
                 )));
             }
 

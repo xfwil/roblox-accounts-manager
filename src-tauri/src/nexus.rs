@@ -4,9 +4,11 @@ use std::sync::{Arc, Mutex};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::broadcast;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::local_auth::LocalAuth;
 use crate::storage::AccountStore;
 
 /// Nexus message types
@@ -28,17 +30,6 @@ pub enum NexusMessage {
         account_id: String,
         cookie: String,
     },
-    /// Launch game for an account
-    LaunchAccount {
-        account_id: String,
-        place_id: u64,
-        job_id: Option<String>,
-    },
-    /// Notification that an account was added/removed/updated
-    AccountUpdated {
-        action: String,
-        account_id: String,
-    },
     /// Error response
     Error {
         message: String,
@@ -59,174 +50,140 @@ pub struct NexusAccount {
     pub alias: Option<String>,
 }
 
-/// Broadcast channel for notifying connected clients of changes
-pub type NexusBroadcast = broadcast::Sender<NexusMessage>;
-
-/// Start the Nexus WebSocket server
-pub async fn start_nexus(store: Arc<Mutex<AccountStore>>, port: u16) -> NexusBroadcast {
-    let (tx, _) = broadcast::channel::<NexusMessage>(100);
-    let tx_clone = tx.clone();
-
-    tokio::spawn(async move {
-        let addr = SocketAddr::from(([127, 0, 0, 1], port));
-        let listener = match TcpListener::bind(addr).await {
-            Ok(l) => l,
-            Err(e) => {
-                log::error!("Failed to bind Nexus WebSocket on port {}: {}", port, e);
-                return;
-            }
-        };
-
-        log::info!("Nexus WebSocket server listening on ws://{}", addr);
-
-        loop {
-            match listener.accept().await {
-                Ok((stream, peer)) => {
-                    log::info!("Nexus: new connection from {}", peer);
-                    let store = store.clone();
-                    let tx = tx_clone.clone();
-                    tokio::spawn(handle_connection(stream, store, tx));
-                }
-                Err(e) => {
-                    log::error!("Nexus: accept error: {}", e);
-                }
-            }
+/// Run the Nexus WebSocket server
+pub async fn start_nexus(store: Arc<Mutex<AccountStore>>, auth: Arc<LocalAuth>, port: u16) {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = match TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            log::error!("Failed to bind Nexus WebSocket on port {}: {}", port, e);
+            return;
         }
-    });
-
-    tx
+    };
+    log::info!("Nexus WebSocket server listening on ws://{}", addr);
+    serve(listener, store, auth).await;
 }
 
-async fn handle_connection(
-    stream: TcpStream,
-    store: Arc<Mutex<AccountStore>>,
-    broadcast_tx: NexusBroadcast,
-) {
-    let ws_stream = match tokio_tungstenite::accept_async(stream).await {
+async fn serve(listener: TcpListener, store: Arc<Mutex<AccountStore>>, auth: Arc<LocalAuth>) {
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                tokio::spawn(handle_connection(stream, store.clone(), auth.clone()));
+            }
+            Err(e) => {
+                log::error!("Nexus: accept error: {}", e);
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        }
+    }
+}
+
+async fn handle_connection(stream: TcpStream, store: Arc<Mutex<AccountStore>>, auth: Arc<LocalAuth>) {
+    #[allow(clippy::result_large_err)] // the shape tungstenite asks for
+    let check = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
+        if auth.allows(req.headers(), req.uri().query()) {
+            return Ok(resp);
+        }
+        let mut refused = ErrorResponse::new(Some("Missing or wrong API token".into()));
+        *refused.status_mut() = StatusCode::UNAUTHORIZED;
+        Err(refused)
+    };
+    let mut ws = match tokio_tungstenite::accept_hdr_async(stream, check).await {
         Ok(ws) => ws,
         Err(e) => {
-            log::error!("Nexus: WebSocket handshake failed: {}", e);
+            log::warn!("Nexus: connection refused: {}", e);
             return;
         }
     };
 
-    let (mut ws_sender, mut ws_receiver) = ws_stream.split();
-    let mut broadcast_rx = broadcast_tx.subscribe();
-
-    // Spawn a task to forward broadcast messages to this client
-    let forward_task = tokio::spawn(async move {
-        while let Ok(msg) = broadcast_rx.recv().await {
-            if let Ok(json) = serde_json::to_string(&msg) {
-                if ws_sender.send(Message::Text(json.into())).await.is_err() {
+    while let Some(msg) = ws.next().await {
+        match msg {
+            Ok(Message::Text(text)) => {
+                let Ok(json) = serde_json::to_string(&handle_message(&text, &store)) else { continue };
+                if ws.send(Message::Text(json.into())).await.is_err() {
                     break;
                 }
             }
-        }
-    });
-
-    // Handle incoming messages from this client
-    while let Some(msg) = ws_receiver.next().await {
-        let msg = match msg {
-            Ok(m) => m,
+            Ok(Message::Close(_)) => break,
+            Ok(_) => {}
             Err(e) => {
-                log::error!("Nexus: receive error: {}", e);
+                log::warn!("Nexus: receive error: {}", e);
                 break;
             }
-        };
-
-        match msg {
-            Message::Text(text) => {
-                let response = handle_message(&text, &store);
-                if let Ok(json) = serde_json::to_string(&response) {
-                    // Send response back via broadcast (all clients see it)
-                    // For direct responses, we'd need the sender — but broadcast is simpler
-                    let _ = broadcast_tx.send(response);
-                    let _ = json; // response already sent via broadcast
-                }
-            }
-            Message::Ping(data) => {
-                // tokio-tungstenite handles pong automatically
-                let _ = data;
-            }
-            Message::Close(_) => {
-                log::info!("Nexus: client disconnected");
-                break;
-            }
-            _ => {}
         }
     }
-
-    forward_task.abort();
 }
 
-fn handle_message(text: &str, store: &Arc<Mutex<AccountStore>>) -> NexusMessage {
+fn handle_message(text: &str, store: &Mutex<AccountStore>) -> NexusMessage {
+    let error = |message: String| NexusMessage::Error { message };
     let msg: NexusMessage = match serde_json::from_str(text) {
         Ok(m) => m,
-        Err(e) => {
-            return NexusMessage::Error {
-                message: format!("Invalid message: {}", e),
-            };
-        }
+        Err(e) => return error(format!("Invalid message: {}", e)),
+    };
+    let Ok(store) = store.lock() else {
+        return error("Lock poisoned".into());
     };
 
     match msg {
-        NexusMessage::GetAccounts => {
-            let store = match store.lock() {
-                Ok(s) => s,
-                Err(_) => {
-                    return NexusMessage::Error {
-                        message: "Lock poisoned".into(),
-                    };
-                }
-            };
-
-            let accounts = store
+        NexusMessage::GetAccounts => NexusMessage::AccountList {
+            accounts: store
                 .list_accounts()
-                .iter()
+                .into_iter()
                 .map(|a| NexusAccount {
                     id: a.id.to_string(),
-                    username: a.username.clone(),
+                    username: a.username,
                     user_id: a.user_id,
-                    display_name: a.display_name.clone(),
-                    group: a.group.clone(),
-                    alias: a.alias.clone(),
+                    display_name: a.display_name,
+                    group: a.group,
+                    alias: a.alias,
                 })
-                .collect();
-
-            NexusMessage::AccountList { accounts }
-        }
-        NexusMessage::GetCookie { account_id } => {
-            let uuid = match uuid::Uuid::parse_str(&account_id) {
-                Ok(u) => u,
-                Err(_) => {
-                    return NexusMessage::Error {
-                        message: "Invalid UUID".into(),
-                    };
-                }
-            };
-
-            let store = match store.lock() {
-                Ok(s) => s,
-                Err(_) => {
-                    return NexusMessage::Error {
-                        message: "Lock poisoned".into(),
-                    };
-                }
-            };
-
-            match store.get_cookie(&uuid) {
-                Ok(cookie) => NexusMessage::Cookie {
-                    account_id,
-                    cookie,
-                },
-                Err(e) => NexusMessage::Error {
-                    message: e.to_string(),
-                },
-            }
-        }
-        NexusMessage::Ping => NexusMessage::Pong,
-        _ => NexusMessage::Error {
-            message: "Unsupported message type".into(),
+                .collect(),
         },
+        NexusMessage::GetCookie { account_id } => match uuid::Uuid::parse_str(&account_id) {
+            Ok(id) => match store.get_cookie(&id) {
+                Ok(cookie) => NexusMessage::Cookie { account_id, cookie },
+                Err(e) => error(e.to_string()),
+            },
+            Err(_) => error("Invalid UUID".into()),
+        },
+        NexusMessage::Ping => NexusMessage::Pong,
+        _ => error("Unsupported message type".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::Error;
+
+    #[tokio::test]
+    async fn only_a_client_with_the_token_gets_in() {
+        let dir = std::env::temp_dir().join(format!("ram-nexus-{}", uuid::Uuid::new_v4()));
+        let store = Arc::new(Mutex::new(AccountStore::new(dir.clone(), [0; 32]).unwrap()));
+        let auth = Arc::new(LocalAuth::load_or_create(&dir).unwrap());
+        let token = std::fs::read_to_string(dir.join("api_token")).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(serve(listener, store, auth));
+
+        let refused = |r: Result<_, Error>| matches!(r, Err(Error::Http(resp)) if resp.status() == 401);
+        assert!(refused(tokio_tungstenite::connect_async(&url).await.map(|_| ())));
+        assert!(refused(tokio_tungstenite::connect_async(format!("{url}?token=nope")).await.map(|_| ())));
+        // What a web page would send: the browser always adds Origin.
+        let mut page = format!("{url}?token={token}").into_client_request().unwrap();
+        page.headers_mut().insert("origin", "https://evil.example".parse().unwrap());
+        assert!(refused(tokio_tungstenite::connect_async(page).await.map(|_| ())));
+
+        // Two clients: each gets its own answer, and only that.
+        let (mut a, _) = tokio_tungstenite::connect_async(format!("{url}?token={token}")).await.unwrap();
+        let (mut b, _) = tokio_tungstenite::connect_async(format!("{url}?token={token}")).await.unwrap();
+        a.send(Message::Text(r#"{"type":"GetAccounts"}"#.into())).await.unwrap();
+        assert!(a.next().await.unwrap().unwrap().to_text().unwrap().contains("AccountList"));
+        b.send(Message::Text(r#"{"type":"Ping"}"#.into())).await.unwrap();
+        assert!(b.next().await.unwrap().unwrap().to_text().unwrap().contains("Pong"));
+
+        server.abort();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -3,6 +3,8 @@ mod capture;
 mod commands;
 mod crypto;
 mod error;
+mod join;
+mod local_auth;
 mod models;
 #[cfg(windows)]
 mod monitor;
@@ -10,18 +12,24 @@ mod monitor;
 mod multi_roblox;
 mod nexus;
 mod roblox;
+mod sessions;
 mod state;
 mod storage;
 mod webapi;
 
-use commands::SettingsPath;
+use commands::{AppSettings, SettingsPath};
 use state::AppState;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::Manager;
+use tauri::{AppHandle, Manager, RunEvent, WebviewWindowBuilder};
+use tauri_plugin_notification::NotificationExt;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Must come first. With RAM living in the tray, opening it again has to
+        // show the running one: two copies would overwrite each other's accounts.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
@@ -65,14 +73,7 @@ pub fn run() {
 
             // Load settings
             let settings_path = app_data_dir.join("settings.json");
-            let settings = if settings_path.exists() {
-                let data = std::fs::read_to_string(&settings_path)
-                    .unwrap_or_default();
-                serde_json::from_str::<commands::AppSettings>(&data)
-                    .unwrap_or_default()
-            } else {
-                commands::AppSettings::default()
-            };
+            let settings = AppSettings::load(&settings_path);
 
             // Live monitor: load the account <-> Roblox client registry
             #[cfg(windows)]
@@ -86,24 +87,6 @@ pub fn run() {
             app.manage(commands::JoinDataPath(join_data_path));
 
 
-            // Start Web API server if enabled
-            if settings.api_port > 0 {
-                let api_store = store.clone();
-                let api_port = settings.api_port;
-                tauri::async_runtime::spawn(async move {
-                    webapi::start_web_api(api_store, api_port).await;
-                });
-            }
-
-            // Start Nexus WebSocket server if enabled
-            if settings.nexus_port > 0 {
-                let nexus_store = store.clone();
-                let nexus_port = settings.nexus_port;
-                tauri::async_runtime::spawn(async move {
-                    nexus::start_nexus(nexus_store, nexus_port).await;
-                });
-            }
-
             // Acquire Roblox singleton mutex for multi-instance support.
             // We intentionally never release this — it must be held for the app's lifetime.
             #[cfg(target_os = "windows")]
@@ -112,13 +95,30 @@ pub fn run() {
             }
 
             // Manage app state
+            app.manage(join::LastJoins::load(&app_data_dir));
             app.manage(AppState {
-                store,
+                store: store.clone(),
                 roblox: roblox::RobloxClient::new(),
                 join_throttle: std::sync::Arc::new(tokio::sync::Mutex::new(
                     state::JoinThrottle::new(),
                 )),
             });
+
+            // Local servers for other programs on this PC. Without a token there is
+            // no way to tell who is asking, so they stay off.
+            match local_auth::LocalAuth::load_or_create(&app_data_dir) {
+                Ok(auth) => {
+                    let auth = Arc::new(auth);
+                    if settings.api_port > 0 {
+                        let api = webapi::start_web_api(app.handle().clone(), auth.clone(), settings.api_port);
+                        tauri::async_runtime::spawn(api);
+                    }
+                    if settings.nexus_port > 0 {
+                        tauri::async_runtime::spawn(nexus::start_nexus(store, auth, settings.nexus_port));
+                    }
+                }
+                Err(e) => log::error!("Web API and Nexus are off, could not save the API token: {}", e),
+            }
 
             // Set up system tray
             setup_tray(app)?;
@@ -199,8 +199,55 @@ pub fn run() {
             commands::monitor_set_fullscreen,
 
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            // `code` is only set by an explicit exit (tray > Quit).
+            if let RunEvent::ExitRequested { code: None, api, .. } = event {
+                if AppSettings::load(&app.state::<SettingsPath>().0).close_to_tray {
+                    api.prevent_exit();
+                    tell_still_running(app);
+                }
+            }
+        });
+}
+
+/// Show the main window. It is destroyed when closed, which frees the memory its
+/// web view used, so it usually has to be built again.
+fn show_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return;
+    }
+    // Building a window inside an event handler deadlocks on Windows.
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let built = match app.config().app.windows.first() {
+            Some(config) => WebviewWindowBuilder::from_config(&app, config).and_then(|b| b.build()),
+            None => return,
+        };
+        match built {
+            Ok(window) => {
+                let _ = window.set_focus();
+            }
+            Err(e) => log::error!("Could not open the main window: {}", e),
+        }
+    });
+}
+
+/// Once per run: closing the window used to quit RAM.
+fn tell_still_running(app: &AppHandle) {
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    if !TOLD.swap(true, Ordering::Relaxed) {
+        let _ = app
+            .notification()
+            .builder()
+            .title("RAM is still running")
+            .body("Right-click the tray icon to open it again or quit.")
+            .show();
+    }
 }
 
 fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -222,12 +269,7 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .tooltip("Roblox Account Manager")
         .on_menu_event(|app, event| {
             match event.id().as_ref() {
-                "show" => {
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                    }
-                }
+                "show" => show_main(app),
                 "quit" => {
                     app.exit(0);
                 }

@@ -23,11 +23,11 @@
 | **Import / Export** | Import via cookies or username/password/cookie combo; export for backup |
 | **Presence Tracking** | Real-time online / in-game / in-studio status |
 | **Process Watcher** | Track running Roblox instances per account |
-| **Web API** | Optional local HTTP API for external tool integration |
+| **Web API** | Local HTTP API for other programs on this PC, protected by a token |
 | **Nexus WebSocket** | Real-time communication channel for external clients |
 | **Login via WebView** | Browser-based login flow for secure cookie capture |
 | **Encrypted Storage** | AES-256 encrypted credentials |
-| **System Tray** | Minimize to tray with quick-access menu |
+| **System Tray** | Keeps running in the tray after the window is closed (can be turned off in Settings) |
 | **Theming** | Custom theme support |
 
 ## Tech Stack
@@ -49,6 +49,33 @@ npx tauri build    # production
 ```
 
 Requires [Node.js](https://nodejs.org/) 18+, [Rust](https://www.rust-lang.org/tools/install) stable, and [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+
+## Local API
+
+Listens on `127.0.0.1` only. The ports are in Settings (Web API 7963, Nexus 7964).
+
+Every request needs the token stored in `%APPDATA%\com.ram.manager\api_token`:
+
+```
+Authorization: Bearer <token>
+```
+
+Nexus (WebSocket) also accepts it in the address: `ws://127.0.0.1:7964/?token=<token>`.
+Requests from web pages are refused, even with the token. The token gives access to
+account cookies, so treat it like one.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /health` | Version |
+| `GET /sessions` | Every account with its running client, presence, last game, and the preset names |
+| `POST /accounts/{id}/join` | Open Roblox. Body `{"preset_id": "..."}`, or nothing for the last game |
+| `GET /accounts`, `/accounts/count`, `/accounts/{id}` | Account details |
+| `GET /accounts/{id}/cookie` | The account's cookie |
+| `GET /groups` | Group names |
+
+Errors look like `{"error": "...", "code": "..."}`. Codes from join: `not_found`,
+`preset_not_found`, `no_game`, `already_running`, `cookie_invalid`, `moderated`,
+`rate_limited`, `launch_failed`.
 
 ## License
 

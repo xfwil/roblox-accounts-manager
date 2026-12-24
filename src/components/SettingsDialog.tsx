@@ -139,6 +139,17 @@ export function SettingsDialog({ isOpen, onClose }: SettingsDialogProps) {
                 />
               </div>
 
+              <div className="form-group checkbox-group">
+                <input
+                  type="checkbox"
+                  id="close_to_tray"
+                  name="close_to_tray"
+                  checked={settings.close_to_tray}
+                  onChange={handleChange}
+                />
+                <label htmlFor="close_to_tray">Keep running in the tray when the window is closed (needed for Neva Sleep)</label>
+              </div>
+
               {error && <div className="error-message">{error}</div>}
               {success && <div className="success-message">{success}</div>}
             </form>

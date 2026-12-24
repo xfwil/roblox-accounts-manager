@@ -17,6 +17,8 @@ pub struct AppSettings {
     pub theme: String,
     /// Auto-refresh interval in minutes (0 = disabled)
     pub auto_refresh_minutes: u32,
+    /// Closing the main window keeps RAM running in the tray (Neva Sleep needs it)
+    pub close_to_tray: bool,
 }
 
 impl Default for AppSettings {
@@ -26,7 +28,18 @@ impl Default for AppSettings {
             nexus_port: 7964,
             theme: "dark".into(),
             auto_refresh_minutes: 0,
+            close_to_tray: true,
         }
+    }
+}
+
+impl AppSettings {
+    /// Saved settings, or the defaults when there are none (or they don't parse).
+    pub fn load(path: &std::path::Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|data| serde_json::from_str(&data).ok())
+            .unwrap_or_default()
     }
 }
 

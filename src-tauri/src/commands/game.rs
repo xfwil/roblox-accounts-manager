@@ -2,7 +2,8 @@ use tauri::State;
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
-use crate::roblox::{GameDetails, GameServer, LaunchOptions, RobloxClient};
+use crate::join::{self, JoinRequest, LastJoins};
+use crate::roblox::{GameDetails, GameServer, RobloxClient};
 use crate::state::AppState;
 
 /// Launch Roblox for an account with the given place ID
@@ -15,91 +16,12 @@ pub async fn join_game(
     link_code: Option<String>,
     launch_args: Option<String>,
     state: State<'_, AppState>,
+    last: State<'_, LastJoins>,
 ) -> AppResult<u32> {
     let uuid = Uuid::parse_str(&account_id)
         .map_err(|e| AppError::Other(format!("Invalid UUID: {}", e)))?;
-
-    // Throttle: wait if we joined too recently to avoid CAPTCHA/rate-limit
-    {
-        let mut throttle = state.join_throttle.lock().await;
-        let elapsed = throttle.last_join.elapsed();
-        let min_delay = std::time::Duration::from_millis(throttle.min_delay_ms);
-        if elapsed < min_delay {
-            let wait = min_delay - elapsed;
-            log::info!("[{}] Throttling join: waiting {}ms", account_id, wait.as_millis());
-            tokio::time::sleep(wait).await;
-        }
-        throttle.last_join = std::time::Instant::now();
-    }
-
-    let cookie = {
-        let store = state.store.lock().map_err(|e| {
-            AppError::Other(format!("Lock poisoned: {}", e))
-        })?;
-        store.get_cookie(&uuid)?
-    };
-
-    // If we have a link_code, resolve the access_code (UUID) and numeric linkCode.
-    // PlaceLauncher REQUIRES a valid accessCode — launching without it gives Error 524.
-    let (access_code, numeric_link_code) = if let Some(ref lc) = link_code {
-        log::info!("[{}] Resolving access code for place_id={}, link_code={}", account_id, place_id, lc);
-
-        match state.roblox.resolve_access_code(&cookie, place_id, lc).await {
-            Ok((ac, nlc)) => {
-                log::info!("[{}] Got access_code: {}, numeric_link_code: {:?}", account_id, ac, nlc);
-                (Some(ac), nlc)
-            }
-            Err(e) => {
-                log::error!("[{}] Failed to resolve access code: {}", account_id, e);
-                return Err(AppError::RobloxApi(format!(
-                    "Could not resolve private server access code: {}. Make sure the link is valid and not expired.", e
-                )));
-            }
-        }
-    } else {
-        (None, None)
-    };
-
-    // Get auth ticket
-    let auth_ticket = state.roblox.get_auth_ticket(&cookie).await?;
-
-    // Use the numeric linkCode for PlaceLauncher (not the share code).
-    // PlaceLauncher expects linkCode to be a numeric privateServerLinkCode.
-    let effective_link_code = numeric_link_code.or(
-        // If the original link_code is numeric, use it directly
-        link_code.filter(|lc| lc.chars().all(|c| c.is_ascii_digit()) && !lc.is_empty())
-    );
-
-    let options = LaunchOptions {
-        place_id,
-        job_id,
-        follow_user_id,
-        link_code: effective_link_code,
-        access_code,
-        launch_args,
-        live_version: state.roblox.live_client_version().await,
-    };
-
-    let browser_tracker_id = rand::random::<u64>() % 1_000_000_000;
-
-    // Update last_used timestamp
-    {
-        let mut store = state.store.lock().map_err(|e| {
-            AppError::Other(format!("Lock poisoned: {}", e))
-        })?;
-        let mut account = store.get_account(&uuid)?.clone();
-        account.last_used = Some(chrono::Utc::now());
-        store.update_account(account)?;
-    }
-
-    // Re-claim the singleton names in case a Roblox client grabbed them since startup.
-    #[cfg(windows)]
-    crate::multi_roblox::ensure();
-    let pid = RobloxClient::launch_roblox(&auth_ticket, &options, browser_tracker_id)?;
-    // Lets the live monitor tell which Roblox window belongs to this account.
-    #[cfg(windows)]
-    crate::monitor::record_launch(&account_id, browser_tracker_id, pid);
-    Ok(pid)
+    let request = JoinRequest { place_id, job_id, follow_user_id, link_code, launch_args };
+    join::launch(&state, &last, uuid, request).await
 }
 
 /// Get servers for a place
@@ -164,6 +86,10 @@ pub async fn resolve_share_link(
     share_url: String,
     state: State<'_, AppState>,
 ) -> AppResult<(u64, String)> {
+    resolve_share(&state.roblox, &share_url).await
+}
+
+pub async fn resolve_share(roblox: &RobloxClient, share_url: &str) -> AppResult<(u64, String)> {
     // Follow the redirect to get the actual game URL
     // Roblox share links redirect to: /games/PLACEID/...?privateServerLinkCode=CODE
     let client = reqwest::Client::builder()
@@ -172,7 +98,7 @@ pub async fn resolve_share_link(
         .map_err(|e| AppError::Http(e.to_string()))?;
 
     let resp = client
-        .get(&share_url)
+        .get(share_url)
         .send()
         .await?;
 
@@ -212,10 +138,10 @@ pub async fn resolve_share_link(
 
     // Try the share API endpoint directly
     // Extract code from the share URL
-    if let Ok(url) = reqwest::Url::parse(&share_url) {
+    if let Ok(url) = reqwest::Url::parse(share_url) {
         if let Some(code) = url.query_pairs().find(|(k, _)| k == "code").map(|(_, v)| v.to_string()) {
             // Try the Roblox share resolution API
-            let api_resp = state.roblox.client()
+            let api_resp = roblox.client()
                 .get(format!("https://apis.roblox.com/sharelinks/v1/resolve-link?code={}&type=Server", code))
                 .send()
                 .await;

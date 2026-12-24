@@ -67,6 +67,11 @@ fn load_join_data(path: &PathBuf) -> JoinData {
     JoinData::default()
 }
 
+/// The saved presets, for the local Web API.
+pub fn load_presets(path: &PathBuf) -> Vec<JoinPreset> {
+    load_join_data(path).presets
+}
+
 fn save_join_data(path: &PathBuf, data: &JoinData) -> AppResult<()> {
     let json = serde_json::to_string_pretty(data)
         .map_err(|e| AppError::Other(format!("Serialization error: {}", e)))?;
