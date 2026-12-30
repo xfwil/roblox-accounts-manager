@@ -1,4 +1,5 @@
-//! Launching an account into a game: used by the UI and by the local Web API.
+//! Launching an account into a game, or to the Roblox home screen: used by the UI
+//! and by the local Web API.
 //!
 //! Also remembers the last game each account joined, so Neva Sleep can send an
 //! account back without being told where it was.
@@ -83,19 +84,7 @@ pub async fn launch(
     account: Uuid,
     req: JoinRequest,
 ) -> AppResult<u32> {
-    // Throttle: wait if we joined too recently to avoid CAPTCHA/rate-limit
-    {
-        let mut throttle = state.join_throttle.lock().await;
-        let elapsed = throttle.last_join.elapsed();
-        let min_delay = Duration::from_millis(throttle.min_delay_ms);
-        if elapsed < min_delay {
-            let wait = min_delay - elapsed;
-            log::info!("[{}] Throttling join: waiting {}ms", account, wait.as_millis());
-            tokio::time::sleep(wait).await;
-        }
-        throttle.last_join = Instant::now();
-    }
-
+    wait_turn(state, &account).await;
     let place_id = req.place_id;
     let cookie = lock(state)?.get_cookie(&account)?;
 
@@ -130,12 +119,53 @@ pub async fn launch(
         live_version: state.roblox.live_client_version().await,
     };
 
+    let pid = start(state, settings, &account, |tracker| RobloxClient::launch_roblox(&auth_ticket, &options, tracker))?;
+    if place_id > 0 {
+        let at_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        last.remember(account, LastJoin { place_id, link_code: req.link_code, at_ms });
+    }
+    Ok(pid)
+}
+
+/// Open Roblox on its home screen, logged in as `account`. Returns the client's
+/// PID. The last game stays what it was: this isn't one.
+pub async fn launch_home(state: &AppState, settings: &AppSettings, account: Uuid) -> AppResult<u32> {
+    wait_turn(state, &account).await;
+    let cookie = lock(state)?.get_cookie(&account)?;
+    let auth_ticket = state.roblox.get_auth_ticket(&cookie).await?;
+    let live_version = state.roblox.live_client_version().await;
+    start(state, settings, &account, |tracker| {
+        RobloxClient::launch_home(&auth_ticket, live_version.as_deref(), tracker)
+    })
+}
+
+/// Throttle: wait if we launched too recently to avoid CAPTCHA/rate-limit
+async fn wait_turn(state: &AppState, account: &Uuid) {
+    let mut throttle = state.join_throttle.lock().await;
+    let elapsed = throttle.last_join.elapsed();
+    let min_delay = Duration::from_millis(throttle.min_delay_ms);
+    if elapsed < min_delay {
+        let wait = min_delay - elapsed;
+        log::info!("[{}] Throttling join: waiting {}ms", account, wait.as_millis());
+        tokio::time::sleep(wait).await;
+    }
+    throttle.last_join = Instant::now();
+}
+
+/// Get this PC ready for one more client, then start it with `open`, which is
+/// given the launch's browser tracker id.
+fn start(
+    state: &AppState,
+    settings: &AppSettings,
+    account: &Uuid,
+    open: impl FnOnce(u64) -> AppResult<u32>,
+) -> AppResult<u32> {
     let browser_tracker_id = rand::random::<u64>() % 1_000_000_000;
 
     // Update last_used timestamp
     {
         let mut store = lock(state)?;
-        let mut acc = store.get_account(&account)?.clone();
+        let mut acc = store.get_account(account)?.clone();
         acc.last_used = Some(chrono::Utc::now());
         store.update_account(acc)?;
     }
@@ -147,14 +177,10 @@ pub async fn launch(
     if settings.roblox_width > 0 && settings.roblox_height > 0 {
         crate::window_size::apply(settings.roblox_width, settings.roblox_height);
     }
-    let pid = RobloxClient::launch_roblox(&auth_ticket, &options, browser_tracker_id)?;
+    let pid = open(browser_tracker_id)?;
     // Lets the live monitor tell which Roblox window belongs to this account.
     #[cfg(windows)]
     crate::monitor::record_launch(&account.to_string(), browser_tracker_id, pid);
-    if place_id > 0 {
-        let at_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        last.remember(account, LastJoin { place_id, link_code: req.link_code, at_ms });
-    }
     Ok(pid)
 }
 

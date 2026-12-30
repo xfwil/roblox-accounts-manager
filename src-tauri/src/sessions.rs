@@ -34,6 +34,9 @@ const NAMES_RETRY: Duration = Duration::from_secs(60);
 pub enum Presence {
     InGame,
     Online,
+    /// Not in a game, and not meant to be: opened on the home screen. Neva Sleep
+    /// leaves clients alone when it doesn't know their presence, which covers this.
+    Home,
     Studio,
     Offline,
     CookieInvalid,
@@ -51,6 +54,15 @@ impl Presence {
             _ => Presence::Unknown,
         }
     }
+
+    /// Being out of a game says something went wrong, unless home is where the
+    /// client was sent.
+    fn of(self, client: Option<&Client>) -> Self {
+        match self {
+            Presence::Online | Presence::Offline if client.is_some_and(|c| c.opened_home) => Presence::Home,
+            other => other,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -60,6 +72,8 @@ pub struct Client {
     pub mem_mb: u64,
     /// False while loading, or when Roblox was left running in the background.
     pub has_window: bool,
+    #[serde(skip)]
+    opened_home: bool,
 }
 
 impl Client {
@@ -125,7 +139,13 @@ pub async fn running(accounts: &[Account]) -> AppResult<(HashMap<Uuid, Client>, 
             .await
             .map_err(|e| AppError::Other(e.to_string()))?;
         for c in found {
-            let client = Client { pid: c.pid, started_ms: c.started_ms, mem_mb: c.mem_mb, has_window: c.has_window };
+            let client = Client {
+                pid: c.pid,
+                started_ms: c.started_ms,
+                mem_mb: c.mem_mb,
+                has_window: c.has_window,
+                opened_home: c.opened_home,
+            };
             match c.account_id.and_then(|id| Uuid::parse_str(&id).ok()) {
                 Some(id) if by_account.get(&id).is_none_or(|old| old.rank() < client.rank()) => {
                     by_account.insert(id, client);
@@ -159,8 +179,8 @@ pub async fn snapshot(app: &AppHandle) -> AppResult<Sessions> {
         accounts: accounts
             .into_iter()
             .map(|a| Session {
+                presence: presence.get(&a.id).copied().unwrap_or(Presence::Unknown).of(clients.get(&a.id)),
                 client: clients.remove(&a.id),
-                presence: presence.get(&a.id).copied().unwrap_or(Presence::Unknown),
                 last_game: last.get(&a.id).map(|l| LastGame {
                     place_id: l.place_id,
                     private: l.link_code.is_some(),
@@ -392,6 +412,20 @@ mod tests {
         assert_eq!(cached(&cache, &id, (10, 111)), Some(Presence::InGame));
         assert_eq!(cached(&cache, &id, (20, 222)), None, "reopened");
         assert_eq!(cached(&cache, &id, (10, 222)), None, "same pid, other process");
+    }
+
+    #[test]
+    fn a_client_opened_at_home_is_not_out_of_game() {
+        let client = |opened_home| Client { pid: 1, started_ms: 1, mem_mb: 1, has_window: true, opened_home };
+        for out in [Presence::Online, Presence::Offline] {
+            assert_eq!(out.of(Some(&client(true))), Presence::Home);
+            assert_eq!(out.of(Some(&client(false))), out, "sent to a game and not in one");
+            assert_eq!(out.of(None), out);
+        }
+        for other in [Presence::InGame, Presence::CookieInvalid, Presence::Moderated, Presence::Unknown] {
+            assert_eq!(other.of(Some(&client(true))), other);
+        }
+        assert_eq!(serde_json::to_string(&Presence::Home).unwrap(), "\"home\"");
     }
 
     #[test]

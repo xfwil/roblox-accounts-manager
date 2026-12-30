@@ -15,6 +15,8 @@ interface AccountContextMenuProps {
   onCopyCookie: () => void;
   cookieCount: number;
   onJoinGame: () => void;
+  onOpenHome: () => void;
+  homeCount: number;
   onAccountUtils: () => void;
   onOpenProfile: () => void;
   onRemove: () => void;
@@ -35,6 +37,8 @@ export function AccountContextMenu({
   cookieCount,
   onRemove,
   onJoinGame,
+  onOpenHome,
+  homeCount,
   onAccountUtils,
   onOpenProfile
 }: AccountContextMenuProps) {
@@ -65,9 +69,9 @@ export function AccountContextMenu({
   if (!isOpen) return null;
 
   // Keep menu in viewport bounds
-  // Adjust height estimate for new items (9 items + separators ≈ 350px)
+  // Adjust height estimate for new items (10 items + separators ≈ 390px)
   const style: React.CSSProperties = {
-    top: Math.max(8, Math.min(y, window.innerHeight - 370)),
+    top: Math.max(8, Math.min(y, window.innerHeight - 410)),
     left: Math.max(8, Math.min(x, window.innerWidth - 220)),
   };
 
@@ -132,6 +136,12 @@ export function AccountContextMenu({
           <polygon points="5 3 19 12 5 21 5 3"></polygon>
         </svg>
         Join Game
+      </button>
+      <button className="context-menu-item" title="Open the Roblox app logged in, without joining a game" onClick={() => { onOpenHome(); onClose(); }}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"></path>
+        </svg>
+        {homeCount > 1 ? `Open Roblox Home (${homeCount})` : 'Open Roblox Home'}
       </button>
       <button className="context-menu-item" onClick={() => { onAccountUtils(); onClose(); }}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

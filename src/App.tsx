@@ -20,6 +20,7 @@ import { openLoginWindow } from './api/login';
 import { usePresence } from './hooks/usePresence';
 import type { AccountView } from './types/account';
 import { getSettings } from './api/settings';
+import { openHome } from './api/game';
 import { openMonitorWindow } from './api/monitor';
 import './workspace.css';
 import './shell.css';
@@ -163,6 +164,22 @@ function App() {
     setIsJoinGameOpen(true);
   };
 
+  // One after another: the backend spaces launches out so Roblox doesn't refuse them.
+  const handleOpenHome = async (accountIds: string[]) => {
+    const failed: string[] = [];
+    for (const [i, id] of accountIds.entries()) {
+      setNotice(accountIds.length > 1 ? `Opening Roblox ${i + 1}/${accountIds.length}...` : 'Opening Roblox...');
+      try {
+        await openHome(id);
+      } catch (err) {
+        console.error('Failed to open Roblox home', err);
+        failed.push(`${accounts.find(a => a.id === id)?.username ?? 'Account'}: ${String(err)}`);
+      }
+    }
+    if (failed.length === 1) setNotice(`Unable to open Roblox for ${failed[0]}`);
+    else if (failed.length > 1) setNotice(`${failed.length} of ${accountIds.length} accounts could not open Roblox. ${failed[0]}`);
+  };
+
   const handleAccountUtils = (accountId: string) => {
     setSelectedAccountId(accountId);
     setIsAccountUtilsOpen(true);
@@ -223,6 +240,7 @@ function App() {
         onSetGroups={setAccountGroups}
         onRemove={removeAccount}
         onJoinGame={handleJoinGame}
+        onOpenHome={handleOpenHome}
         onAccountUtils={handleAccountUtils}
         onCopyCookie={handleCopyCookie}
         onSelectionChange={setSelectedAccountIds}

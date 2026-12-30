@@ -97,6 +97,36 @@ pub struct LaunchOptions {
     pub live_version: Option<String>,
 }
 
+/// Arguments for starting `RobloxPlayerBeta.exe` directly. Without a game it opens
+/// on the home screen. The tracker id is how the live monitor finds the account
+/// again; joins carry it in the game's address.
+fn direct_args(auth_ticket: &str, game_url: Option<&str>, browser_tracker_id: u64) -> Vec<String> {
+    let last = match game_url {
+        Some(url) => ["-j".to_string(), url.to_string()],
+        None => ["-b".to_string(), browser_tracker_id.to_string()],
+    };
+    ["--app", "-t", auth_ticket].map(String::from).into_iter().chain(last).collect()
+}
+
+/// The same launch as a `roblox-player:` address (legacy format, still works).
+fn protocol_uri(auth_ticket: &str, game_url: Option<&str>, browser_tracker_id: u64, launch_time: i64) -> String {
+    let (mode, game) = match game_url {
+        Some(url) => {
+            let encoded = url
+                .replace(':', "%3A")
+                .replace('/', "%2F")
+                .replace('?', "%3F")
+                .replace('&', "%26")
+                .replace('=', "%3D");
+            ("play", format!("+placelauncherurl:{encoded}"))
+        }
+        None => ("app", String::new()),
+    };
+    format!(
+        "roblox-player:1+launchmode:{mode}+gameinfo:{auth_ticket}+launchtime:{launch_time}{game}+browsertrackerid:{browser_tracker_id}+robloxLocale:en_us+gameLocale:en_us+channel:+LaunchExp:InApp"
+    )
+}
+
 impl RobloxClient {
     /// Get an authentication ticket for launching Roblox.
     /// Retries once on 403 (stale CSRF token).
@@ -279,8 +309,6 @@ impl RobloxClient {
         options: &LaunchOptions,
         browser_tracker_id: u64,
     ) -> AppResult<u32> {
-        let timestamp = chrono::Utc::now().timestamp_millis();
-
         // Build the PlaceLauncher URL
         let launcher_url = if let Some(ref access_code) = options.access_code {
             // Pass both accessCode and linkCode (numeric privateServerLinkCode) — same as original RAM C#.
@@ -313,19 +341,24 @@ impl RobloxClient {
             if options.access_code.is_some() { "private server" } else { "public" }
         );
 
-        // URL-encode the launcher URL
-        let encoded_url = launcher_url
-            .replace(':', "%3A")
-            .replace('/', "%2F")
-            .replace('?', "%3F")
-            .replace('&', "%26")
-            .replace('=', "%3D");
+        Self::start_client(auth_ticket, Some(&launcher_url), options.live_version.as_deref(), browser_tracker_id)
+    }
 
-        // Build the roblox-player: protocol URI (legacy format, still works)
-        let protocol_uri = format!(
-            "roblox-player:1+launchmode:play+gameinfo:{}+launchtime:{}+placelauncherurl:{}+browsertrackerid:{}+robloxLocale:en_us+gameLocale:en_us+channel:+LaunchExp:InApp",
-            auth_ticket, timestamp, encoded_url, browser_tracker_id
-        );
+    /// Open Roblox on its home screen, logged in, without joining a game.
+    pub fn launch_home(auth_ticket: &str, live_version: Option<&str>, browser_tracker_id: u64) -> AppResult<u32> {
+        log::info!("Launching the Roblox home screen");
+        Self::start_client(auth_ticket, None, live_version, browser_tracker_id)
+    }
+
+    /// Start a client that joins `game_url`, or stays on the home screen without one.
+    fn start_client(
+        auth_ticket: &str,
+        game_url: Option<&str>,
+        live_version: Option<&str>,
+        browser_tracker_id: u64,
+    ) -> AppResult<u32> {
+        let protocol_uri =
+            protocol_uri(auth_ticket, game_url, browser_tracker_id, chrono::Utc::now().timestamp_millis());
 
         // When a strap launcher (Fishstrap/Bloxstrap/Froststrap) is installed, it registers itself
         // as the roblox-player:// protocol handler and manages Roblox updates. Launching
@@ -365,16 +398,18 @@ impl RobloxClient {
             }
             // A running session background-installs its account's channel build and re-points
             // the registry at it, so prefer the LIVE folder when it's on disk.
-            let live_exe = options.live_version.as_ref()
+            let live_exe = live_version
                 .map(|v| PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default())
                     .join("Roblox").join("Versions").join(v).join("RobloxPlayerBeta.exe"))
                 .filter(|p| p.exists());
             match live_exe.map(Ok).unwrap_or_else(Self::get_roblox_path) {
                 Ok(roblox_path) => {
                     log::info!("Found Roblox at: {:?}", roblox_path);
-                    match start_alone(&roblox_path, &["--app", "-t", auth_ticket, "-j", &launcher_url]) {
+                    let args = direct_args(auth_ticket, game_url, browser_tracker_id);
+                    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                    match start_alone(&roblox_path, &args) {
                         Ok(pid) => {
-                            log::info!("Launched Roblox (PID: {}) for place {}", pid, options.place_id);
+                            log::info!("Launched Roblox (PID: {})", pid);
                             return Ok(pid);
                         }
                         Err(e) => log::warn!("Direct exe spawn failed: {}, falling back to protocol handler", e),
@@ -400,7 +435,7 @@ impl RobloxClient {
                     AppError::Other(format!("Failed to launch Roblox via protocol handler: {}", e))
                 })?;
 
-            log::info!("Launched Roblox via protocol handler for place {}", options.place_id);
+            log::info!("Launched Roblox via protocol handler");
             return Ok(child.id());
         }
 
@@ -973,6 +1008,21 @@ mod tests {
         assert_eq!(text.trim(), "placeId=5&x=%2F");
         assert!(start_alone(&cmd, &["two words"]).is_err());
         assert!(start_alone(std::path::Path::new("Z:/no such.exe"), &["x"]).is_err());
+    }
+
+    #[test]
+    fn a_launch_goes_to_a_game_or_to_the_home_screen() {
+        let game = "https://x/P.ashx?request=RequestGame&browserTrackerId=7";
+        assert_eq!(direct_args("T", Some(game), 7), ["--app", "-t", "T", "-j", game]);
+        assert_eq!(direct_args("T", None, 7), ["--app", "-t", "T", "-b", "7"]);
+        assert_eq!(
+            protocol_uri("T", Some(game), 7, 5),
+            "roblox-player:1+launchmode:play+gameinfo:T+launchtime:5+placelauncherurl:https%3A%2F%2Fx%2FP.ashx%3Frequest%3DRequestGame%26browserTrackerId%3D7+browsertrackerid:7+robloxLocale:en_us+gameLocale:en_us+channel:+LaunchExp:InApp"
+        );
+        assert_eq!(
+            protocol_uri("T", None, 7, 5),
+            "roblox-player:1+launchmode:app+gameinfo:T+launchtime:5+browsertrackerid:7+robloxLocale:en_us+gameLocale:en_us+channel:+LaunchExp:InApp"
+        );
     }
 
     #[test]

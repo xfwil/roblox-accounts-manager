@@ -208,6 +208,15 @@ fn tracker_from_cmdline(cmd: &str) -> Option<u64> {
     caps.get(1).or_else(|| caps.get(2))?.as_str().parse().ok()
 }
 
+/// Whether this command line logs an account in without sending it to a game.
+fn opens_home(cmd: &str) -> bool {
+    if let Some((_, uri)) = cmd.split_once("roblox-player:") {
+        return uri.contains("launchmode:app");
+    }
+    let has = |flag: &str| cmd.split_whitespace().any(|arg| arg == flag);
+    has("-t") && !has("-j")
+}
+
 // ───────────────────────────── window discovery ─────────────────────────────
 
 #[derive(Serialize, Clone)]
@@ -425,6 +434,8 @@ pub struct RunningClient {
     pub pid: u32,
     pub account_id: Option<String>,
     pub has_window: bool,
+    /// Started on the home screen, not into a game. It may have joined one since.
+    pub opened_home: bool,
     pub mem_mb: u64,
     pub started_ms: u64,
 }
@@ -440,6 +451,7 @@ pub fn clients(accounts_by_user: &HashMap<u64, String>) -> Vec<RunningClient> {
             pid: p.pid,
             account_id: accounts.remove(&p.pid),
             has_window: windows.contains_key(&p.pid),
+            opened_home: command_line(&p.proc).is_some_and(|cmd| opens_home(&cmd)),
             mem_mb: working_set_bytes(&p.proc) / (1024 * 1024),
             started_ms: p.created,
         })
@@ -603,7 +615,19 @@ pub fn focus_window(hwnd_raw: i64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::tracker_from_cmdline;
+    use super::{opens_home, tracker_from_cmdline};
+
+    #[test]
+    fn knows_a_home_launch_from_a_join() {
+        let exe = r#""C:\R\RobloxPlayerBeta.exe""#;
+        assert!(opens_home(&format!("{exe} --app -t abc -b 7")));
+        assert!(opens_home(&format!("{exe} roblox-player:1+launchmode:app+gameinfo:abc+browsertrackerid:7")));
+        assert!(!opens_home(&format!("{exe} --app -t abc -j https://x/PlaceLauncher.ashx?browserTrackerId=7")));
+        assert!(!opens_home(&format!("{exe} roblox-player:1+launchmode:play+gameinfo:abc+browsertrackerid:7")));
+        // Opened by hand or by Windows: nobody was sent anywhere.
+        assert!(!opens_home(&format!("{exe} --launch-to-tray")));
+        assert!(!opens_home(exe));
+    }
 
     #[test]
     fn parses_tracker_ids() {

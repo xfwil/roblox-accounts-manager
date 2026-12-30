@@ -27,6 +27,19 @@ pub async fn join_game(
     join::launch(&state, &last, &settings, uuid, request).await
 }
 
+/// Open Roblox on its home screen, logged in as this account
+#[tauri::command]
+pub async fn open_home(
+    account_id: String,
+    state: State<'_, AppState>,
+    settings_path: State<'_, SettingsPath>,
+) -> AppResult<u32> {
+    let uuid = Uuid::parse_str(&account_id)
+        .map_err(|e| AppError::Other(format!("Invalid UUID: {}", e)))?;
+    let settings = AppSettings::load(&settings_path.0);
+    join::launch_home(&state, &settings, uuid).await
+}
+
 /// Get servers for a place
 #[tauri::command]
 pub async fn get_servers(

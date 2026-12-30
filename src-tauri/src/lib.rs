@@ -145,6 +145,7 @@ pub fn run() {
             commands::get_account_count,
             // Game launching & servers
             commands::join_game,
+            commands::open_home,
             commands::get_servers,
             commands::get_game_details,
             commands::get_roblox_path,

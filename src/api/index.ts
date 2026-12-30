@@ -16,6 +16,7 @@ export {
 
 export {
   joinGame,
+  openHome,
   getServers,
   getGameDetails,
   getRobloxPath,

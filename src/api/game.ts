@@ -19,6 +19,11 @@ export async function joinGame(
   });
 }
 
+/** Open Roblox on its home screen, logged in, without joining a game. */
+export async function openHome(accountId: string): Promise<number> {
+  return invoke<number>('open_home', { accountId });
+}
+
 export async function getServers(
   placeId: number,
   cursor?: string,

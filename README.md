@@ -18,6 +18,7 @@
 | **Account Management** | Add, remove, organize accounts with groups and aliases |
 | **Multi-Instance** | Run multiple Roblox clients simultaneously (bypasses singleton mutex) |
 | **Game Joining** | Join by Place ID, private server link, or share link with server browser |
+| **Roblox Home** | Open the Roblox app logged in as an account, without joining a game |
 | **Safety Dashboard** | Account standing status (All good / Caution / At risk / Critical) and violation count |
 | **Account Utilities** | Change password, email, display name, description, privacy settings |
 | **Import / Export** | Import via cookies or username/password/cookie combo; export for backup |
@@ -73,6 +74,10 @@ account cookies, so treat it like one.
 | `GET /accounts`, `/accounts/count`, `/accounts/{id}` | Account details |
 | `GET /accounts/{id}/cookie` | The account's cookie |
 | `GET /groups` | Group names |
+
+`presence` is `in_game`, `online`, `offline`, `studio`, `home`, `cookie_invalid`, `moderated` or
+`unknown`. `home` is a client that was opened on the Roblox home screen and is not in a game: it
+didn't drop out of one, so leave it open.
 
 Errors look like `{"error": "...", "code": "..."}`. Codes from join: `not_found`,
 `preset_not_found`, `no_game`, `already_running`, `cookie_invalid`, `moderated`,

@@ -38,6 +38,7 @@ interface AccountListProps {
   onSetGroups: (id: string, groups: string[]) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
   onJoinGame: (accountId: string) => void;
+  onOpenHome: (accountIds: string[]) => void;
   onAccountUtils: (accountId: string) => void;
   onCopyCookie: (accountIds: string[]) => void;
   onSelectionChange?: (ids: string[]) => void;
@@ -57,6 +58,7 @@ export function AccountList({
   onSetGroups,
   onRemove,
   onJoinGame,
+  onOpenHome,
   onAccountUtils,
   onCopyCookie,
   onSelectionChange,
@@ -410,6 +412,8 @@ export function AccountList({
             }
           }}
           onJoinGame={() => onJoinGame(contextMenu.accountId!)}
+          onOpenHome={() => onOpenHome(selectedIds.has(contextMenu.accountId!) ? visibleSelectedIds : [contextMenu.accountId!])}
+          homeCount={selectedIds.has(contextMenu.accountId) ? visibleSelectedIds.length : 1}
           onAccountUtils={() => onAccountUtils(contextMenu.accountId!)}
           onOpenProfile={async () => {
             if (contextMenu.accountId) {
