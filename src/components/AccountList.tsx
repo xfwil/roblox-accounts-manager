@@ -35,7 +35,8 @@ interface AccountListProps {
     description?: string;
     fields?: Record<string, string>;
   }) => Promise<void>;
-  onSetGroups: (id: string, groups: string[]) => Promise<void>;
+  onSetAlias: (ids: string[], alias: string) => Promise<void>;
+  onEditGroups: (ids: string[], add: string[], remove: string[]) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
   onJoinGame: (accountId: string) => void;
   onOpenHome: (accountIds: string[]) => void;
@@ -55,7 +56,8 @@ export function AccountList({
   presenceMap,
   onRefresh,
   onUpdate,
-  onSetGroups,
+  onSetAlias,
+  onEditGroups,
   onRemove,
   onJoinGame,
   onOpenHome,
@@ -76,9 +78,14 @@ export function AccountList({
   const [sortField, setSortField] = useState<SortField>('sort_order');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
 
-  // Group assignment dialog state
-  const [groupDialogAccountId, setGroupDialogAccountId] = useState<string | null>(null);
-  const [groupDialogSelected, setGroupDialogSelected] = useState<string[]>([]);
+  // Alias dialog, for several accounts. A single one is edited in its row.
+  const [aliasDialogIds, setAliasDialogIds] = useState<string[]>([]);
+  const [aliasDraft, setAliasDraft] = useState('');
+
+  // Group assignment dialog state: the accounts it is about, and only the groups
+  // that were clicked. The rest stays as it is, also when accounts differ.
+  const [groupDialogIds, setGroupDialogIds] = useState<string[]>([]);
+  const [groupChanges, setGroupChanges] = useState<Record<string, boolean>>({});
   const [groupDialogNewGroup, setGroupDialogNewGroup] = useState('');
   
   // Context menu state
@@ -234,16 +241,51 @@ export function AccountList({
     setContextMenu(prev => ({ ...prev, isOpen: false }));
   };
 
-  const saveGroup = async () => {
-    if (!groupDialogAccountId || busy) return;
+  const aliasesInDialog = accounts.filter(a => aliasDialogIds.includes(a.id) && a.alias).length;
+  const saveAlias = async () => {
+    if (aliasDialogIds.length === 0 || busy) return;
     setBusy(true);
     setActionError(null);
     try {
-      const selected = [...groupDialogSelected];
+      await onSetAlias(aliasDialogIds, aliasDraft);
+      setAliasDialogIds([]);
+    } catch (err) {
+      setActionError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const groupDialogAccounts = accounts.filter(a => groupDialogIds.includes(a.id));
+  const groupMembers = (group: string) => groupDialogAccounts.filter(a => a.groups?.includes(group)).length;
+  // 'mixed': some of the accounts are in it, and it wasn't clicked.
+  const groupState = (group: string): boolean | 'mixed' => {
+    if (Object.hasOwn(groupChanges, group)) return groupChanges[group];
+    const members = groupMembers(group);
+    return members === 0 ? false : members === groupDialogAccounts.length || 'mixed';
+  };
+  // A mixed group goes to everyone, then to nobody, then back to how it was.
+  const toggleGroup = (group: string) => {
+    const state = groupState(group);
+    const members = groupMembers(group);
+    const next = { ...groupChanges };
+    if (state === false && members > 0 && members < groupDialogAccounts.length) delete next[group];
+    else next[group] = state !== true;
+    setGroupChanges(next);
+  };
+  const groupsOn = groups.filter(g => groupState(g) === true).length;
+  const groupsMixed = groups.some(g => groupState(g) === 'mixed');
+
+  const saveGroup = async () => {
+    if (groupDialogIds.length === 0 || busy) return;
+    setBusy(true);
+    setActionError(null);
+    try {
       const extra = groupDialogNewGroup.trim();
-      if (extra && !selected.includes(extra)) selected.push(extra);
-      await onSetGroups(groupDialogAccountId, selected);
-      setGroupDialogAccountId(null);
+      const changes = extra ? { ...groupChanges, [extra]: true } : groupChanges;
+      const names = Object.keys(changes);
+      if (names.length > 0) await onEditGroups(groupDialogIds, names.filter(g => changes[g]), names.filter(g => !changes[g]));
+      setGroupDialogIds([]);
     } catch (err) {
       setActionError(String(err));
     } finally {
@@ -260,6 +302,9 @@ export function AccountList({
       // Let the parent component handle error display if needed
     }
   };
+
+  // What the context menu acts on: the whole selection, when the clicked row is part of it.
+  const menuIds = !contextMenu.accountId ? [] : selectedIds.has(contextMenu.accountId) ? visibleSelectedIds : [contextMenu.accountId];
 
   if (loading && accounts.length === 0) {
     return (
@@ -394,15 +439,25 @@ export function AccountList({
           onCheckCaptcha={accounts.find(a => a.id === contextMenu.accountId)?.fields?.banned !== '1'
             ? () => { checkCaptcha(contextMenu.accountId!).catch(e => onNotice?.(typeof e === 'string' ? e : 'Check captcha failed.')); }
             : undefined}
-          onEditAlias={() => setEditingAliasId(contextMenu.accountId)}
-          onSetGroup={() => {
-            const account = accounts.find(a => a.id === contextMenu.accountId);
-            setGroupDialogSelected(account?.groups ?? []);
-            setGroupDialogNewGroup('');
-            setGroupDialogAccountId(contextMenu.accountId);
+          onEditAlias={() => {
+            if (menuIds.length === 1) {
+              setEditingAliasId(menuIds[0]);
+              return;
+            }
+            // Start from the alias they share, if they do.
+            const aliases = new Set(accounts.filter(a => menuIds.includes(a.id)).map(a => a.alias ?? ''));
+            setAliasDraft(aliases.size === 1 ? [...aliases][0] : '');
+            setActionError(null);
+            setAliasDialogIds(menuIds);
           }}
-          onCopyCookie={() => onCopyCookie(selectedIds.has(contextMenu.accountId!) ? visibleSelectedIds : [contextMenu.accountId!])}
-          cookieCount={selectedIds.has(contextMenu.accountId) ? visibleSelectedIds.length : 1}
+          onSetGroup={() => {
+            setGroupChanges({});
+            setGroupDialogNewGroup('');
+            setActionError(null);
+            setGroupDialogIds(menuIds);
+          }}
+          onCopyCookie={() => onCopyCookie(menuIds)}
+          count={menuIds.length}
           onCopyUsername={() => {
             const account = accounts.find(a => a.id === contextMenu.accountId);
             if (account) {
@@ -412,8 +467,7 @@ export function AccountList({
             }
           }}
           onJoinGame={() => onJoinGame(contextMenu.accountId!)}
-          onOpenHome={() => onOpenHome(selectedIds.has(contextMenu.accountId!) ? visibleSelectedIds : [contextMenu.accountId!])}
-          homeCount={selectedIds.has(contextMenu.accountId) ? visibleSelectedIds.length : 1}
+          onOpenHome={() => onOpenHome(menuIds)}
           onAccountUtils={() => onAccountUtils(contextMenu.accountId!)}
           onOpenProfile={async () => {
             if (contextMenu.accountId) {
@@ -428,24 +482,66 @@ export function AccountList({
         />
       )}
 
+      {/* Alias Dialog */}
+      {aliasDialogIds.length > 0 && (
+        <Modal
+          title={`Alias for ${aliasDialogIds.length} accounts`}
+          description={`They all get the same alias.${aliasesInDialog > 0 ? ` ${aliasesInDialog} of them ${aliasesInDialog === 1 ? 'has' : 'have'} one now, which will be replaced.` : ''}`}
+          onClose={() => setAliasDialogIds([])}
+        >
+            <div className="dialog-body">
+              {actionError && <p className="alert-error" role="alert">{actionError}</p>}
+              <div className="form-group">
+                <label htmlFor="alias-for-many">Alias</label>
+                <input
+                  id="alias-for-many"
+                  type="text"
+                  className="input-field"
+                  value={aliasDraft}
+                  onChange={e => setAliasDraft(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key !== 'Enter') return;
+                    e.preventDefault();
+                    // Removing aliases takes the button, not a stray Enter.
+                    if (aliasDraft.trim()) void saveAlias();
+                  }}
+                  data-autofocus
+                />
+              </div>
+            </div>
+            <div className="dialog-footer">
+              <button className="btn btn-secondary" onClick={() => setAliasDialogIds([])}>Cancel</button>
+              {aliasDraft.trim() || aliasesInDialog === 0
+                ? <button className="btn btn-primary" disabled={busy || !aliasDraft.trim()} onClick={saveAlias}>{busy ? 'Saving...' : 'Save'}</button>
+                : <button className="btn btn-danger" disabled={busy} onClick={saveAlias}>{busy ? 'Removing...' : aliasesInDialog === 1 ? 'Remove alias' : `Remove ${aliasesInDialog} aliases`}</button>}
+            </div>
+        </Modal>
+      )}
+
       {/* Group Assignment Dialog */}
-      {groupDialogAccountId && (
-        <Modal title="Organize account" description="Pick one or more groups, or create a new one." onClose={() => setGroupDialogAccountId(null)}>
+      {groupDialogIds.length > 0 && (
+        <Modal
+          title={groupDialogIds.length > 1 ? `Organize ${groupDialogIds.length} accounts` : 'Organize account'}
+          description={groupDialogIds.length > 1 ? 'Only the groups you click change. Everything else stays as it is.' : 'Pick one or more groups, or create a new one.'}
+          onClose={() => setGroupDialogIds([])}
+        >
             <div className="dialog-body">
               {actionError && <p className="alert-error" role="alert">{actionError}</p>}
               {groups.length > 0 && (
                 <div className="form-group">
-                  <label>Groups <small>· {groupDialogSelected.length} selected</small></label>
+                  <label>Groups <small>· {groupsOn} selected{groupsMixed && ' · dashed: only some of these accounts'}</small></label>
                   <div className="group-chips">
                     {groups.map(g => {
-                      const on = groupDialogSelected.includes(g);
+                      const state = groupState(g);
                       return (
                         <button
                           key={g}
-                          className={`group-chip ${on ? 'active' : ''}`}
-                          onClick={() => setGroupDialogSelected(prev => on ? prev.filter(x => x !== g) : [...prev, g])}
+                          type="button"
+                          aria-pressed={state}
+                          className={`group-chip ${state === true ? 'active' : state === 'mixed' ? 'mixed' : ''}`}
+                          onClick={() => toggleGroup(g)}
                         >
-                          {on ? '✓ ' : ''}{g}
+                          {state === true ? '✓ ' : ''}{g}{state === 'mixed' && ` ${groupMembers(g)}/${groupDialogAccounts.length}`}
                         </button>
                       );
                     })}
@@ -466,12 +562,12 @@ export function AccountList({
                        void saveGroup();
                     }
                   }}
-                  autoFocus
+                  data-autofocus
                 />
               </div>
             </div>
             <div className="dialog-footer">
-              <button className="btn btn-secondary" onClick={() => setGroupDialogAccountId(null)}>
+              <button className="btn btn-secondary" onClick={() => setGroupDialogIds([])}>
                 Cancel
               </button>
               <button

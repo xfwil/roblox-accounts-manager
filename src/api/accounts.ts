@@ -45,9 +45,14 @@ export async function getGroups(): Promise<string[]> {
   return invoke<string[]>('get_groups');
 }
 
-/** Set an account's full group membership (multi-group). */
-export async function setAccountGroups(id: string, groups: string[]): Promise<AccountView> {
-  return invoke<AccountView>('set_account_groups', { id, groups });
+/** Give accounts the same alias. An empty one removes it. */
+export async function setAlias(ids: string[], alias: string): Promise<AccountView[]> {
+  return invoke<AccountView[]>('set_alias', { ids, alias });
+}
+
+/** Add accounts to groups and take them out of others. Their other groups stay. */
+export async function editAccountGroups(ids: string[], add: string[], remove: string[]): Promise<AccountView[]> {
+  return invoke<AccountView[]>('edit_account_groups', { ids, add, remove });
 }
 
 export async function createGroup(name: string): Promise<string[]> {

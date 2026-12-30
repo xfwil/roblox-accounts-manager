@@ -109,11 +109,26 @@ export function useAccounts() {
     }
   }
 
-  const setAccountGroups = async (id: string, groups: string[]) => {
+  const showUpdated = (views: AccountView[]) => {
+    const updated = new Map(views.map(a => [a.id, a]));
+    setAccounts(prev => prev.map(a => updated.get(a.id) ?? a));
+  };
+
+  const setAlias = async (ids: string[], alias: string) => {
     try {
       setError(null);
-      const updated = await api.setAccountGroups(id, groups);
-      setAccounts(prev => prev.map(a => (a.id === id ? updated : a)));
+      showUpdated(await api.setAlias(ids, alias));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(`Failed to set alias: ${msg}`);
+      throw err;
+    }
+  };
+
+  const editAccountGroups = async (ids: string[], add: string[], remove: string[]) => {
+    try {
+      setError(null);
+      showUpdated(await api.editAccountGroups(ids, add, remove));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setError(`Failed to set groups: ${msg}`);
@@ -151,7 +166,8 @@ export function useAccounts() {
     refreshAccount,
     refreshAll,
     updateAccount,
-    setAccountGroups,
+    setAlias,
+    editAccountGroups,
     reorderAccounts
   };
 }

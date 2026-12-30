@@ -13,10 +13,10 @@ interface AccountContextMenuProps {
   onSetGroup: () => void;
   onCopyUsername: () => void;
   onCopyCookie: () => void;
-  cookieCount: number;
   onJoinGame: () => void;
   onOpenHome: () => void;
-  homeCount: number;
+  /** Accounts that Edit Alias, Set Group, Copy Cookie and Open Roblox Home act on. */
+  count: number;
   onAccountUtils: () => void;
   onOpenProfile: () => void;
   onRemove: () => void;
@@ -34,11 +34,10 @@ export function AccountContextMenu({
   onSetGroup,
   onCopyUsername,
   onCopyCookie,
-  cookieCount,
+  count,
   onRemove,
   onJoinGame,
   onOpenHome,
-  homeCount,
   onAccountUtils,
   onOpenProfile
 }: AccountContextMenuProps) {
@@ -108,13 +107,13 @@ export function AccountContextMenu({
           <path d="M12 20h9"></path>
           <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
         </svg>
-        Edit Alias
+        {count > 1 ? `Edit Alias (${count})` : 'Edit Alias'}
       </button>
       <button className="context-menu-item" onClick={() => { onSetGroup(); onClose(); }}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
         </svg>
-        Set Group
+        {count > 1 ? `Set Group (${count})` : 'Set Group'}
       </button>
       <button className="context-menu-item" onClick={() => { onCopyUsername(); onClose(); }}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -128,7 +127,7 @@ export function AccountContextMenu({
           <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
           <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
         </svg>
-        {cookieCount > 1 ? `Copy Cookies (${cookieCount})` : 'Copy Cookie'}
+        {count > 1 ? `Copy Cookies (${count})` : 'Copy Cookie'}
       </button>
       
       <button className="context-menu-item" onClick={() => { onJoinGame(); onClose(); }}>
@@ -141,7 +140,7 @@ export function AccountContextMenu({
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"></path>
         </svg>
-        {homeCount > 1 ? `Open Roblox Home (${homeCount})` : 'Open Roblox Home'}
+        {count > 1 ? `Open Roblox Home (${count})` : 'Open Roblox Home'}
       </button>
       <button className="context-menu-item" onClick={() => { onAccountUtils(); onClose(); }}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

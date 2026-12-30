@@ -36,7 +36,8 @@ function App() {
     refreshAccount,
     refreshAll,
     updateAccount,
-    setAccountGroups
+    setAlias,
+    editAccountGroups
   } = useAccounts();
 
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
@@ -237,7 +238,8 @@ function App() {
         presenceMap={presenceMap}
         onRefresh={refreshAccount}
         onUpdate={updateAccount}
-        onSetGroups={setAccountGroups}
+        onSetAlias={setAlias}
+        onEditGroups={editAccountGroups}
         onRemove={removeAccount}
         onJoinGame={handleJoinGame}
         onOpenHome={handleOpenHome}

@@ -355,6 +355,49 @@ impl AccountStore {
         Ok(())
     }
 
+    /// For changing several accounts together: it's all of them or none.
+    fn check_known(&self, ids: &[Uuid]) -> AppResult<()> {
+        match ids.iter().find(|id| !self.accounts.contains_key(id)) {
+            Some(id) => Err(AppError::AccountNotFound(id.to_string())),
+            None => Ok(()),
+        }
+    }
+
+    /// Give accounts the same alias, saved once. An empty one removes it.
+    pub fn set_alias(&mut self, ids: &[Uuid], alias: &str) -> AppResult<()> {
+        self.check_known(ids)?;
+        let alias = Some(alias.trim()).filter(|a| !a.is_empty()).map(String::from);
+        for id in ids {
+            if let Some(acc) = self.accounts.get_mut(id) { acc.alias = alias.clone(); }
+        }
+        self.save()
+    }
+
+    /// Put accounts into some groups and take them out of others, saved once.
+    /// Groups that aren't named stay as they are, so accounts with different
+    /// groups can be changed together.
+    pub fn edit_account_groups(&mut self, ids: &[Uuid], add: &[String], remove: &[String]) -> AppResult<()> {
+        self.check_known(ids)?;
+        let mut wanted: Vec<String> = Vec::new();
+        for name in add.iter().map(|g| g.trim()).filter(|g| !g.is_empty()) {
+            if !wanted.iter().any(|g| g == name) { wanted.push(name.to_string()); }
+        }
+        for id in ids {
+            let Some(acc) = self.accounts.get_mut(id) else { continue };
+            let mut groups = acc.effective_groups();
+            groups.retain(|g| wanted.contains(g) || !remove.contains(g));
+            for g in &wanted {
+                if !groups.contains(g) { groups.push(g.clone()); }
+            }
+            acc.group = groups.first().cloned();
+            acc.groups = groups;
+        }
+        for g in wanted {
+            if !self.group_names.contains(&g) { self.group_names.push(g); }
+        }
+        self.save()
+    }
+
     /// Create an empty group in the registry (no-op if it already exists).
     pub fn create_group(&mut self, name: &str) -> AppResult<()> {
         let name = name.trim();
@@ -409,5 +452,76 @@ impl AccountStore {
     /// Get the number of accounts
     pub fn count(&self) -> usize {
         self.accounts.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_alias_for_several_accounts() {
+        let dir = std::env::temp_dir().join(format!("ram-alias-{}", Uuid::new_v4()));
+        let mut store = AccountStore::new(dir.clone(), [7; 32]).unwrap();
+        let ids: Vec<Uuid> = (0..3)
+            .map(|i| {
+                let acc = Account { alias: Some(format!("old {i}")), ..Account::new(format!("user{i}")) };
+                let id = acc.id;
+                store.add_account(acc, "cookie").unwrap();
+                id
+            })
+            .collect();
+        let aliases = |store: &AccountStore| -> Vec<Option<String>> {
+            ids.iter().map(|id| store.get_account(id).unwrap().alias.clone()).collect()
+        };
+        let some = |s: &str| Some(s.to_string());
+
+        store.set_alias(&ids[..2], " Farm ").unwrap();
+        let mut store = AccountStore::new(dir.clone(), [7; 32]).unwrap();
+        assert_eq!(aliases(&store), [some("Farm"), some("Farm"), some("old 2")]);
+        assert!(store.set_alias(&[ids[0], Uuid::new_v4()], "Late").is_err());
+        assert_eq!(aliases(&store)[0], some("Farm"), "one account is gone: nobody is changed");
+        store.set_alias(&ids[..1], "  ").unwrap();
+        assert_eq!(aliases(&store), [None, some("Farm"), some("old 2")]);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn editing_groups_together_keeps_the_ones_not_named() {
+        let dir = std::env::temp_dir().join(format!("ram-groups-{}", Uuid::new_v4()));
+        let mut store = AccountStore::new(dir.clone(), [7; 32]).unwrap();
+        let mut add = |groups: &[&str], group: Option<&str>| {
+            let mut acc = Account::new("someone".into());
+            acc.groups = groups.iter().map(|g| g.to_string()).collect();
+            acc.group = group.map(String::from);
+            let id = acc.id;
+            store.add_account(acc, "cookie").unwrap();
+            id
+        };
+        let ids = [add(&["Main", "Old"], Some("Main")), add(&[], Some("Old")), add(&[], None)];
+        let untouched = add(&["Old"], Some("Old"));
+        let names = |list: &[&str]| list.iter().map(|g| g.to_string()).collect::<Vec<_>>();
+        let groups = |store: &AccountStore, id: &Uuid| {
+            let acc = store.get_account(id).unwrap();
+            assert_eq!(acc.group.as_ref(), acc.groups.first(), "the primary group follows the list");
+            acc.groups.clone()
+        };
+
+        store.edit_account_groups(&ids, &names(&[" New ", "New", "", "Main"]), &names(&["Old"])).unwrap();
+        // Read back from disk: it has to survive a restart.
+        let mut store = AccountStore::new(dir.clone(), [7; 32]).unwrap();
+        assert_eq!(groups(&store, &ids[0]), ["Main", "New"]);
+        assert_eq!(groups(&store, &ids[1]), ["New", "Main"]);
+        assert_eq!(groups(&store, &ids[2]), ["New", "Main"]);
+        assert_eq!(groups(&store, &untouched), ["Old"]);
+        assert!(store.get_groups().contains(&"New".to_string()));
+        assert_eq!(store.get_cookie(&ids[0]).unwrap(), "cookie");
+
+        // One account that is gone: nobody is changed.
+        assert!(store.edit_account_groups(&[ids[0], Uuid::new_v4()], &names(&["Late"]), &[]).is_err());
+        assert_eq!(groups(&store, &ids[0]), ["Main", "New"]);
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -137,6 +137,12 @@
   border-color: var(--accent-primary);
 }
 
+.group-chip.mixed {
+  color: var(--text-primary);
+  border-color: var(--accent-primary);
+  border-style: dashed;
+}
+
 .group-chip.active {
   background-color: var(--accent-primary);
   color: white;

@@ -373,14 +373,33 @@ pub async fn get_groups(state: State<'_, AppState>) -> AppResult<Vec<String>> {
     Ok(store.get_groups())
 }
 
-/// Set an account's full group membership (multi-group).
+fn parse_ids(ids: &[String]) -> AppResult<Vec<Uuid>> {
+    ids.iter()
+        .map(|id| Uuid::parse_str(id).map_err(|e| crate::error::AppError::Other(format!("Invalid UUID: {}", e))))
+        .collect()
+}
+
+/// Give accounts the same alias. An empty one removes it.
 #[tauri::command]
-pub async fn set_account_groups(id: String, groups: Vec<String>, state: State<'_, AppState>) -> AppResult<AccountView> {
-    let uuid = Uuid::parse_str(&id)
-        .map_err(|e| crate::error::AppError::Other(format!("Invalid UUID: {}", e)))?;
+pub async fn set_alias(ids: Vec<String>, alias: String, state: State<'_, AppState>) -> AppResult<Vec<AccountView>> {
+    let ids = parse_ids(&ids)?;
     let mut store = state.store.lock().map_err(|e| crate::error::AppError::Other(format!("Lock poisoned: {}", e)))?;
-    store.set_account_groups(&uuid, groups)?;
-    Ok(store.get_account(&uuid)?.to_view())
+    store.set_alias(&ids, &alias)?;
+    ids.iter().map(|id| Ok(store.get_account(id)?.to_view())).collect()
+}
+
+/// Add accounts to groups and take them out of others. Their other groups stay.
+#[tauri::command]
+pub async fn edit_account_groups(
+    ids: Vec<String>,
+    add: Vec<String>,
+    remove: Vec<String>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<AccountView>> {
+    let ids = parse_ids(&ids)?;
+    let mut store = state.store.lock().map_err(|e| crate::error::AppError::Other(format!("Lock poisoned: {}", e)))?;
+    store.edit_account_groups(&ids, &add, &remove)?;
+    ids.iter().map(|id| Ok(store.get_account(id)?.to_view())).collect()
 }
 
 /// Create an empty group.
