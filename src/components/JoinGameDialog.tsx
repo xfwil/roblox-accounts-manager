@@ -73,7 +73,7 @@ export function JoinGameDialog({ isOpen, onClose, accountId }: JoinGameDialogPro
               value={placeId}
               onChange={e => setPlaceId(e.target.value)}
               disabled={loading}
-              autoFocus
+              data-autofocus
             />
           </div>
 

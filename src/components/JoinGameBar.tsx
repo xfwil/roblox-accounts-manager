@@ -626,7 +626,7 @@ export function JoinGameBar({ selectedAccountIds }: JoinGameBarProps) {
                     if (e.key === 'Enter') { e.preventDefault(); handleSavePreset(); }
                     if (e.key === 'Escape') { setPresetView(null); }
                   }}
-                  autoFocus
+                  data-autofocus
                 />
               </div>
               <div className="form-group">
@@ -663,7 +663,7 @@ export function JoinGameBar({ selectedAccountIds }: JoinGameBarProps) {
                     if (e.key === 'Enter') { e.preventDefault(); handleUpdatePreset(); }
                     if (e.key === 'Escape') { setPresetView(null); }
                   }}
-                  autoFocus
+                  data-autofocus
                 />
               </div>
               <div className="form-group">

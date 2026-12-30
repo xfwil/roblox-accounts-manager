@@ -12,6 +12,8 @@ export function Modal({ title, description, onClose, children, className = '' }:
     const dialog = ref.current;
     const previous = document.activeElement;
     dialog?.showModal();
+    // React's autoFocus runs while the dialog is still closed, so it does nothing here.
+    dialog?.querySelector<HTMLElement>('[data-autofocus]')?.focus();
     return () => {
       dialog?.close();
       if (previous instanceof HTMLElement) previous.focus();

@@ -52,7 +52,7 @@ export function AddAccountDialog({ isOpen, onClose, onAdd, groups }: AddAccountD
               value={cookie}
               onChange={(e) => setCookie(e.target.value)}
               placeholder="_|WARNING:-DO-NOT-SHARE-THIS..."
-              autoFocus
+              data-autofocus
               required
             />
           </div>
